@@ -134,3 +134,47 @@ def test_mineru_batch_poll_and_zip_extract(tmp_path, monkeypatch):
     destination = tmp_path / "extract"
     parser._download_and_extract("https://zip", destination)
     assert (destination / "full.md").read_text(encoding="utf-8") == "# full"
+
+
+def test_mineru_rejects_unsafe_result_archive(tmp_path):
+    """MinerU result archives cannot write outside their output directory."""
+    parser = mineru.MinerUParser("token")
+    payload = io.BytesIO()
+    with zipfile.ZipFile(payload, "w") as archive:
+        archive.writestr("../escaped.txt", "unsafe")
+    response = type(
+        "Response",
+        (),
+        {
+            "raise_for_status": lambda self: None,
+            "iter_content": lambda self, chunk_size: [payload.getvalue()],
+        },
+    )()
+    parser._request_with_retry = lambda *args, **kwargs: response
+
+    with pytest.raises(RuntimeError, match="unsafe path"):
+        parser._download_and_extract("https://zip", tmp_path / "extract")
+    assert not (tmp_path / "escaped.txt").exists()
+    parser.close()
+
+
+def test_mineru_rejects_oversized_result_archive(tmp_path, monkeypatch):
+    """MinerU extraction enforces the configured uncompressed size limit."""
+    parser = mineru.MinerUParser("token")
+    payload = io.BytesIO()
+    with zipfile.ZipFile(payload, "w") as archive:
+        archive.writestr("full.md", "oversized")
+    response = type(
+        "Response",
+        (),
+        {
+            "raise_for_status": lambda self: None,
+            "iter_content": lambda self, chunk_size: [payload.getvalue()],
+        },
+    )()
+    parser._request_with_retry = lambda *args, **kwargs: response
+    monkeypatch.setattr(mineru, "MAX_RESULT_UNCOMPRESSED_BYTES", 1)
+
+    with pytest.raises(RuntimeError, match="extraction size limit"):
+        parser._download_and_extract("https://zip", tmp_path / "extract")
+    parser.close()

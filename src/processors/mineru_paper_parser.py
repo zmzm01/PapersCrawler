@@ -18,11 +18,12 @@ MinerU PDF 论文解析模块
     parser.parse_pdf("paper.pdf", output_dir="./my_result/")
 """
 
-import os
-import time
 import logging
-import zipfile
+import os
+import stat
 import tempfile
+import time
+import zipfile
 from pathlib import Path
 
 import requests
@@ -34,6 +35,9 @@ BASE_URL = "https://mineru.net/api/v4"     # MinerU API 基础地址
 POLL_INTERVAL = 3                           # 轮询间隔（秒）
 POLL_TIMEOUT = 600                          # 轮询超时（秒），10 分钟
 MAX_RETRIES = 3                             # HTTP 请求最大重试次数
+MAX_RESULT_ZIP_BYTES = 512 * 1024 * 1024    # 压缩包下载上限（512 MiB）
+MAX_RESULT_FILES = 5000                     # 解压成员数量上限
+MAX_RESULT_UNCOMPRESSED_BYTES = 1024 * 1024 * 1024  # 解压总量上限（1 GiB）
 
 
 class MinerUParser:
@@ -327,17 +331,65 @@ class MinerUParser:
         resp = self._request_with_retry("get", zip_url, stream=True)
         resp.raise_for_status()  # 冗余保护 stream 模式下的残留错误
 
-        with tempfile.NamedTemporaryFile(suffix=".zip", delete=False) as tmp:
-            for chunk in resp.iter_content(chunk_size=8192):
-                if chunk:
-                    tmp.write(chunk)
-            tmp_path = tmp.name
-
+        tmp_path = None
         try:
+            with tempfile.NamedTemporaryFile(
+                    suffix=".zip", delete=False) as tmp:
+                tmp_path = tmp.name
+                downloaded_bytes = 0
+                for chunk in resp.iter_content(chunk_size=8192):
+                    if chunk:
+                        downloaded_bytes += len(chunk)
+                        if downloaded_bytes > MAX_RESULT_ZIP_BYTES:
+                            raise RuntimeError(
+                                "MinerU result archive exceeds download size "
+                                "limit"
+                            )
+                        tmp.write(chunk)
             with zipfile.ZipFile(tmp_path, "r") as zf:
+                output_dir = Path(output_dir)
+                output_dir.mkdir(parents=True, exist_ok=True)
+                output_root = output_dir.resolve()
+                members = zf.infolist()
+                if len(members) > MAX_RESULT_FILES:
+                    raise RuntimeError(
+                        "MinerU result archive contains too many files"
+                    )
+                total_size = sum(member.file_size for member in members)
+                if total_size > MAX_RESULT_UNCOMPRESSED_BYTES:
+                    raise RuntimeError(
+                        "MinerU result archive exceeds extraction size limit"
+                    )
+                for member in members:
+                    normalized_name = member.filename.replace("\\", "/")
+                    member_path = Path(normalized_name)
+                    if (
+                        member_path.is_absolute()
+                        or ".." in member_path.parts
+                        or (
+                            member_path.parts
+                            and member_path.parts[0].endswith(":")
+                        )
+                    ):
+                        raise RuntimeError(
+                            "MinerU result archive contains an unsafe path"
+                        )
+                    target_path = (output_root / member_path).resolve()
+                    try:
+                        target_path.relative_to(output_root)
+                    except ValueError as error:
+                        raise RuntimeError(
+                            "MinerU result archive escapes the output directory"
+                        ) from error
+                    unix_mode = member.external_attr >> 16
+                    if stat.S_ISLNK(unix_mode):
+                        raise RuntimeError(
+                            "MinerU result archive contains a symbolic link"
+                        )
                 zf.extractall(output_dir)
         finally:
-            os.unlink(tmp_path)
+            if tmp_path is not None:
+                os.unlink(tmp_path)
 
 
 # ---------- 快捷函数 ----------
