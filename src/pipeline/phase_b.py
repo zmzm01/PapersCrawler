@@ -92,8 +92,6 @@ def phase_b_crossref(db):
         logger.info("Phase B: CFG.SKIP_PHASE_B=True, skipping")
         return
     logger.info("--- Phase B: CrossRef metadata ---")
-    crClient = CrossrefClient(mailto=CFG.CROSSREF_MAILTO, timeout=CFG.REQUEST_TIMEOUT)
-
     paper_tasks = db.get_pendings("cr_metadata_fetched_status")
     if CFG.MAX_PAPERS_PER_PHASE:
         paper_tasks = paper_tasks[:CFG.MAX_PAPERS_PER_PHASE]
@@ -101,6 +99,9 @@ def phase_b_crossref(db):
         logger.info("Phase B: no pending papers")
         return
 
+    crClient = CrossrefClient(
+        mailto=CFG.CROSSREF_MAILTO, timeout=CFG.REQUEST_TIMEOUT,
+    )
     logger.info(f"Phase B: {len(paper_tasks)} papers pending")
     openalex_fallback_tasks = []
 
@@ -192,4 +193,7 @@ def phase_b_crossref(db):
             openalex_fallback_tasks.append((paperDOI, timestamp))
 
     _fetch_openalex_fallbacks(db, openalex_fallback_tasks)
+    close_client = getattr(crClient, "close", None)
+    if close_client:
+        close_client()
     logger.info("Phase B done")

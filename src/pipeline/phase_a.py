@@ -156,6 +156,9 @@ def phase_a_rss(db, publishers, use_overrides=False):
         except Exception as e:
             logger.error(f"RSS fetch failed [{journalid}]: {e}")
 
+    close_processor = getattr(rsspro, "close", None)
+    if close_processor:
+        close_processor()
     logger.info("Phase A-RSS done")
 
 
@@ -244,4 +247,7 @@ def phase_a_crossref(db, publishers, use_overrides=False):
     # 智能回溯：记录本次成功日期，供下次决策（仅当至少有一个 journal 成功处理）
     if any_success:
         _save_last_run_date(to_date)
+    close_client = getattr(client, "close", None)
+    if close_client:
+        close_client()
     logger.info("Phase A-CR done")

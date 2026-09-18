@@ -266,6 +266,8 @@ def _run_auto_reset(
     else:
         logger.info("Auto-reset relevance: disabled")
 
+    reset_db.close()
+
 
 def _dry_run_summary(
         phase_list, force, reset_publisher, reset_mineru, reset_relevance,

@@ -191,10 +191,11 @@ def main(argv=None) -> None:
     from db.database import DatabaseClient  # noqa: E402
     from config import DB_PATH  # noqa: E402
 
-    db = DatabaseClient(DB_PATH)
-    db.init_db_papers()
-
-    phase_h_email(db, AUTO_REPORT_DIR, report_path=report_path, to_addrs=to_addrs)
+    with DatabaseClient(DB_PATH) as db:
+        db.init_db_papers()
+        phase_h_email(
+            db, AUTO_REPORT_DIR, report_path=report_path, to_addrs=to_addrs,
+        )
 
 
 if __name__ == "__main__":
