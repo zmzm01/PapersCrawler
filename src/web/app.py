@@ -4,10 +4,12 @@ PapersCrawler Web UI — FastAPI application.
 Provides a web interface for dashboard monitoring and report viewing.
 
 Usage:
-    PYTHONPATH=src uvicorn src.web.app:app --host 0.0.0.0 --port 8080
+    PYTHONPATH=src .venv/bin/python -m uvicorn src.web.app:app \
+        --host 127.0.0.1 --port 8080
 
     # On headless server (Phase C needs display):
-    xvfb-run -a bash -c 'PYTHONPATH=src uvicorn src.web.app:app --host 0.0.0.0 --port 8080'
+    xvfb-run -a bash -c 'PYTHONPATH=src .venv/bin/python -m uvicorn \
+        src.web.app:app --host 127.0.0.1 --port 8080'
 """
 
 import sys
@@ -229,6 +231,7 @@ async def root_redirect():
 
 @app.get("/dashboard", response_class=HTMLResponse)
 async def dashboard_page(request: Request):
+    """Render the pipeline dashboard page."""
     status_data = _pipeline_status()
     publishers = load_publishers()
     return templates.TemplateResponse(
@@ -241,6 +244,7 @@ async def dashboard_page(request: Request):
 
 @app.get("/pipeline/status")
 async def pipeline_status_api():
+    """Return the current pipeline status as JSON."""
     return JSONResponse(_pipeline_status())
 
 
@@ -329,6 +333,7 @@ async def papers_page(
     page: int = 1,
     per_page: int = 100,
 ):
+    """Render a filtered and paginated paper list."""
     db = DatabaseClient(DB_PATH)
     try:
         _ensure_database_initialized(db)
@@ -706,6 +711,7 @@ def _list_reports():
 
 @app.get("/report", response_class=HTMLResponse)
 async def report_page(request: Request, show: str = ""):
+    """Render the report browser and optionally select one report."""
     reports = _list_reports()
     selected_filename = show
     if not selected_filename and reports:
@@ -719,11 +725,13 @@ async def report_page(request: Request, show: str = ""):
 
 @app.get("/report/list")
 async def report_list():
+    """Return the available report metadata as JSON."""
     return JSONResponse({"ok": True, "reports": _list_reports()})
 
 
 @app.get("/report/data/{filename:path}")
 async def report_data(filename: str):
+    """Return the contents of one safely resolved report file."""
     for directory in [AUTO_REPORT_DIR, USER_REPORT_DIR]:
         file_path = (directory / filename).resolve()
         # 防止 ../../etc/passwd 这类路径遍历
@@ -737,6 +745,7 @@ async def report_data(filename: str):
 
 @app.get("/report/download/{filename:path}")
 async def download_report(filename: str):
+    """Download one safely resolved Markdown report file."""
     for directory in [AUTO_REPORT_DIR, USER_REPORT_DIR]:
         file_path = (directory / filename).resolve()
         # 防止 ../../etc/passwd 这类路径遍历

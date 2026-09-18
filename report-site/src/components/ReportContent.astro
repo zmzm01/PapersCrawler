@@ -99,7 +99,18 @@ function categoryClass(category: string | undefined): string {
 
 function secureExternalUrl(value: string | undefined): string | undefined {
 	if (!value) return undefined;
-	return value.replace(/^http:\/\/(?:link\.)?aps\.org\//, 'https://link.aps.org/');
+	const normalized = value.replace(
+		/^http:\/\/(?:link\.)?aps\.org\//,
+		'https://link.aps.org/',
+	);
+	try {
+		const parsed = new URL(normalized);
+		return ['http:', 'https:'].includes(parsed.protocol)
+			? parsed.toString()
+			: undefined;
+	} catch {
+		return undefined;
+	}
 }
 ---
 
