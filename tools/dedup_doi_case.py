@@ -129,6 +129,7 @@ def plan_pair(upper, lower):
 
 
 def run(dry_run=False):
+    """Analyze and optionally repair case-insensitive DOI duplicates."""
     conn = _load_conn()
     pairs, singletons, skipped = analyze(conn)
 
@@ -218,6 +219,7 @@ def run(dry_run=False):
 
 
 def main():
+    """Run the DOI case-normalization command-line interface."""
     parser = argparse.ArgumentParser(
         description="DOI 大小写去重与规范化（一次性迁移工具）",
         formatter_class=argparse.RawDescriptionHelpFormatter,

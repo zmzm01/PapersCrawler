@@ -309,6 +309,7 @@ class FormulaFixer:
         has_seed = False
 
         def flush_run() -> None:
+            """Append the pending token run with math delimiters when needed."""
             nonlocal has_seed
             if not run:
                 return

@@ -196,6 +196,7 @@ def convert_report(src_path: Path, dry_run: bool = False) -> Path | None:
 
 
 def main():
+    """Run the legacy Hugo report conversion command-line interface."""
     parser = argparse.ArgumentParser(
         description="Convert Phase G reports to Hugo content and optionally deploy",
     )
@@ -286,6 +287,7 @@ def main():
         print("Running hugo build...")
         result = subprocess.run(
             ["hugo"], cwd=SITE_DIR, capture_output=True, text=True,
+            check=False,
         )
         if result.returncode == 0:
             print(f"Hugo build successful: {SITE_DIR / 'public'}")

@@ -75,6 +75,7 @@ def _fix_summary_with_formula_fixer(
     fixed_count = 0
 
     def fix_text(text, field_name):
+        """Repair one summary text field and count changed values."""
         nonlocal fixed_count
         fixed = fixer.fix_text(
             text,

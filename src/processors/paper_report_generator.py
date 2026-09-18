@@ -198,6 +198,7 @@ def _adjust_headings(markdown_text: str, base_level: int = 4) -> str:
         return markdown_text
 
     def replacer(match):
+        """Shift one matched Markdown heading without exceeding level six."""
         hashes = match.group(1)   # 匹配到的 # 序列
         content = match.group(2)  # 标题文本内容
         new_hashes = '#' * (len(hashes) + shift)

@@ -217,6 +217,7 @@ def _atomic_write(path: Path, content: str) -> None:
 # ---------------------------------------------------------------------------
 
 def main():
+    """Run the non-mutating report preview command-line interface."""
     parser = argparse.ArgumentParser(
         description="预览/重跑报告：生成报告但不标记论文为已报告",
         formatter_class=argparse.RawDescriptionHelpFormatter,

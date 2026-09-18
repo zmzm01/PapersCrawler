@@ -172,6 +172,7 @@ def _fix_one_paper(paper, llm_config, force, circuit_breaker, max_repair_rounds)
     fixed_count = 0
 
     def fix_text(text, field_name):
+        """Repair one formula-bearing field and count changed values."""
         nonlocal fixed_count
         fixed = fixer.fix_text(
             text,

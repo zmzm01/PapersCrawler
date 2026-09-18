@@ -79,8 +79,8 @@ def _restore_json_latex_escapes(text: str) -> str:
             re.escape(control) + f"({suffix_pattern})(?![A-Za-z])",
         )
         repaired = pattern.sub(
-            lambda match: "\\"
-            + _CONTROL_ESCAPE_LETTERS[control]
+            lambda match, control_name=control: "\\"
+            + _CONTROL_ESCAPE_LETTERS[control_name]
             + match.group(1),
             repaired,
         )
@@ -404,6 +404,7 @@ def transform_summary_texts(
         A transformed copy of the summary.
     """
     def visit(value: Any, key: str = "") -> Any:
+        """Recursively transform string leaves in a summary value."""
         if isinstance(value, dict):
             return {child_key: visit(child_value, child_key)
                     for child_key, child_value in value.items()}
