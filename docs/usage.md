@@ -120,18 +120,18 @@ CrossRef 的空字段不会覆盖 RSS 已有值；OpenAlex 同样只填补仍为
 `data/logs/`。测试套件会自动将该变量指向临时目录，不会把测试输出写入正式日志。
 
 ```bash
-PAPERSCRAWLER_LOG_DIR=/tmp/paperscrawler-logs python tools/run_pipeline.py --daily --dry-run
+PAPERSCRAWLER_LOG_DIR=/tmp/paperscrawler-logs .venv/bin/python tools/run_pipeline.py --daily --dry-run
 ```
 
 不需要手工 `cat`/`grep` 时，直接运行日志统计工具：
 
 ```bash
-python tools/log_report.py                         # 今天的 WARNING/ERROR
-python tools/log_report.py --days 7                 # 最近 7 天汇总
-python tools/log_report.py --level ERROR --limit 50 # 只看错误明细
-python tools/log_report.py --contains "MinerU"      # 按关键词筛选
-python tools/log_report.py --summary-only           # 只看总数、来源和高频消息
-python tools/log_report.py --json > /tmp/log.json   # 给脚本继续处理
+.venv/bin/python tools/log_report.py                         # 今天的 WARNING/ERROR
+.venv/bin/python tools/log_report.py --days 7                 # 最近 7 天汇总
+.venv/bin/python tools/log_report.py --level ERROR --limit 50 # 只看错误明细
+.venv/bin/python tools/log_report.py --contains "MinerU"      # 按关键词筛选
+.venv/bin/python tools/log_report.py --summary-only           # 只看总数、来源和高频消息
+.venv/bin/python tools/log_report.py --json > /tmp/log.json   # 给脚本继续处理
 ```
 
 错误会同时写入阶段日志和论文对应的数据库 error 字段。记录采用
@@ -162,7 +162,7 @@ ntfy:
 ```
 
 每次非 dry-run 运行最多发送一条通知，正文面向 ntfy Web App 使用紧凑的 Markdown 布局，依次展示运行概览、阶段执行、E 初筛/E3 正文终审的状态与 A/B/C/D 分类统计、F 总结状态，以及问题和连续失败提醒。消息标题由 `ntfy.title` 展示，正文不重复标题；正文第一行成功以 `✅` 开头，有问题以 `⚠️` 开头。问题会按
-`C 抓取失败`、`E2 PDF/MinerU失败`、`LLM失败`、`通知失败`、`其他问题` 等类别合并计数，脱敏后的错误示例统一放在 Markdown fenced code block（三个反引号）中，不使用裸文本展示。连续失败提醒只针对下载审计表中同一个 DOI 的 E2 PDF/MinerU 失败：连续 2 天提示关注，连续 3 天标记“需人工干预”；不同 DOI 不会合并计算。通知正文仅使用加粗分区标签、列表、引用块、行内代码和代码块，不使用标题、多级标题、表格或 `<details>` 等扩展语法。通知不发送原始长错误堆栈；详细信息仍查看 `python tools/log_report.py` 和 `data/raw/page/error/`。通知失败不会改变流水线结果。
+`C 抓取失败`、`E2 PDF/MinerU失败`、`LLM失败`、`通知失败`、`其他问题` 等类别合并计数，脱敏后的错误示例统一放在 Markdown fenced code block（三个反引号）中，不使用裸文本展示。连续失败提醒只针对下载审计表中同一个 DOI 的 E2 PDF/MinerU 失败：连续 2 天提示关注，连续 3 天标记“需人工干预”；不同 DOI 不会合并计算。通知正文仅使用加粗分区标签、列表、引用块、行内代码和代码块，不使用标题、多级标题、表格或 `<details>` 等扩展语法。通知不发送原始长错误堆栈；详细信息仍查看 `.venv/bin/python tools/log_report.py` 和 `data/raw/page/error/`。通知失败不会改变流水线结果。
 
 ## WebUI
 
@@ -227,6 +227,10 @@ TLS、认证、限速和访问源限制。临时调试才可将 uvicorn 改为 `
 | `/relevance-review` | 全文终审与旧摘要筛选随机抽查队列 |
 | `/relevance-review/{doi}` | 单篇审核详情 |
 
+WebUI 默认以中文显示。左侧导航可切换 English；桌面端保持侧栏，窄屏会折叠为顶部导航，论文
+列表和审核队列会自动变为卡片布局。仪表盘中的流水线和近 7 日趋势会显示加载中、暂无数据或
+暂时无法读取等状态；这些提示只反映页面请求，不会改变流水线运行结果。
+
 审核队列只显示 E3 已完成全文终审的论文：`llm_relevance_status=success` 且 `llm_relevance_basis=fulltext`。默认首先显示触发过 `C → A/B` 独立复核的记录，其后是未审核 B/中置信度、其他初筛/终审分歧和 A/中置信度记录。详情页展示初筛模型、全文主判模型、复核模型和复核前类别；旧记录无法可靠回填时显示 `—`。
 
 审核提交会向 `relevance_reviews` 追加 A/B/C/D/uncertain、备注、审核人和 LLM 快照；快照包含当时的分类、confidence、初筛模型、全文模型和复核模型，后续重跑不会改写历史审核来源。最新人工审核结果作为有效相关性分类，覆盖 E3 的 LLM 分类：人工 A/B 可进入 Phase F 总结和报告；人工 C 不进入总结，但可按启用日期作为轻量邻近观察入报；人工 D/uncertain 会阻止后续进入报告。未审核时仍使用 E3 分类。原始 LLM 字段保留用于追溯。审核 API 只接受 E3 全文终审成功的论文；`uncertain` 会按数据库 schema 保存为小写。
@@ -246,26 +250,30 @@ TLS、认证、限速和访问源限制。临时调试才可将 uvicorn 改为 `
 
 ```bash
 vim configs/keywords.yaml
-python tools/reset_pipeline.py reset-relevance --all
-python tools/run_pipeline.py --phases E,E2,E3,F
+.venv/bin/python tools/reset_pipeline.py reset-relevance --all
+.venv/bin/python tools/run_pipeline.py --phases E,E2,E3,F
 ```
 
 只重判指定 DOI：
 
 ```bash
-python tools/reset_pipeline.py reset-relevance --dois DOI1,DOI2
+.venv/bin/python tools/reset_pipeline.py reset-relevance --dois DOI1,DOI2
 ```
 
 ### Publisher 抓取失败后重试
 
 ```bash
-python tools/reset_pipeline.py reset-publisher --publisher aps
-python tools/run_pipeline.py --all
+.venv/bin/python tools/reset_pipeline.py reset-publisher --publisher aps
+.venv/bin/python tools/run_pipeline.py --all
 ```
 
 Phase C 默认对所有 Publisher 生效：只要 CrossRef 已成功返回非空摘要，就跳过页面浏览器访问；
 摘要仍可直接供 Phase E 使用，需要 PDF 时再由 Phase E2 延迟访问页面补齐链接。若某个特殊
 Publisher 必须依赖页面元数据，可在对应 Scraper 类中关闭该能力。
+
+E2 延迟访问时不会把 CrossRef/OpenAlex 返回的文章页或 DOI 页当作 PDF。若数据库没有
+`pdf_url`，会先交给对应 Publisher Scraper 解析页面下载链接；Nature Article in Press
+页面可能返回带 `_reference.pdf` 后缀的 PDF，这是已接收但尚未最终定稿的版本。
 
 Bot Manager、验证码等反爬页面会被标记为 `bot_block`，记录连续失败次数和下一次重试时间。
 daily 的自动重置只处理冷却已结束且尚未达到 `source_access.bot_max_retries` 的记录；达到上限后
@@ -273,7 +281,7 @@ daily 的自动重置只处理冷却已结束且尚未达到 `source_access.bot_
 需要立即重新验证时使用：
 
 ```bash
-python tools/run_pipeline.py --daily --retry-bot-blocks
+.venv/bin/python tools/run_pipeline.py --daily --retry-bot-blocks
 ```
 
 该参数只让明确标记为 Bot 阻断的论文绕过 CrossRef 摘要短路；其他已有摘要的论文仍不会
@@ -288,7 +296,12 @@ source_access:
   bot_max_retries: 3
 ```
 
-Cloudflare/Radware 或早期导航失败时先查看 `data/raw/page/error/` 和同一时间段的 `data/logs/PaperCrawler-YYYY-MM-DD.log`，再调整 `source_access.page_delay_*`、`source_access.routes` 或挑战页 reload 参数。错误快照是诊断辅助；即使浏览器在页面 HTML 生成前失败，日志也应保留原始导航异常，而不是被快照保存错误覆盖。若 fallback 浏览器已经关闭，快照保存会只使用此前缓存的 HTML，不再调用已关闭页面的 `content()`。
+Cloudflare/Radware、早期导航或 E2 PDF 下载失败时先查看 `data/raw/page/error/` 和同一时间段的
+`data/logs/PaperCrawler-YYYY-MM-DD.log`，再调整 `source_access.page_delay_*`、
+`source_access.routes` 或挑战页 reload 参数。E2 快照文件名包含 URL、`phaseE2`、操作和 DOI
+标识；它是诊断辅助，不改变原始失败状态。即使浏览器在页面 HTML 生成前失败，日志也应保留
+原始导航异常，而不是被快照保存错误覆盖。若 fallback 浏览器已经关闭，快照保存会只使用此前
+缓存的 HTML，不再调用已关闭页面的 `content()`。
 
 Phase C 的常规浏览器重试全部失败后，还可以配置一个末级代理 fallback。该 fallback 会用新浏览器上下文重试当前论文一次；成功会写入正常成功状态，失败仍按原错误流程落库。代理 URL 为空时关闭：
 
@@ -298,22 +311,49 @@ source_access:
 ```
 
 该配置只影响 Phase C 的末级 fallback，不改变来源专属主访问路由；代理失效时会增加一次失败尝试，但不会阻塞其他论文。
+审计中的 `fallback_kind=proxy` 表示原后端使用备用代理，不能据此计为 Cloakbrowser 成功；
+`launch_backend` 才表示主后端启动失败后的后端切换，`task_backend` 表示单篇任务失败后的切换。
 
 ### PDF 下载失败或需要手动导入
 
 ```bash
-python tools/import_local_pdf.py --doi <DOI> --pdf /path/to/paper.pdf
-python tools/run_pipeline.py --phases E2,E3,F
+.venv/bin/python tools/import_local_pdf.py --doi <DOI> --pdf /path/to/paper.pdf
+.venv/bin/python tools/run_pipeline.py --phases E2,E3,F
 ```
 
-导入工具会先校验并复制 PDF，再将对应 DOI 的 `mineru_parse_status` 设为 `pending`、清空旧错误和日期，并立即提交事务；正常输出应包含 `数据库状态已更新 ... 影响行数=1`。导入的 PDF 会被 E2 校验并直接复用，即使数据库中的 `pdf_url` 为空也不再触发下载失败；只有没有合法本地 PDF 时才要求网络 PDF URL。
+导入工具会先校验并复制 PDF，再将对应 DOI 的 `mineru_parse_status` 设为 `pending`、清空旧错误和日期，并立即提交事务；正常输出应包含 `数据库状态已更新 ... 影响行数=1`。导入的 PDF 会被 E2 校验并直接复用，即使数据库中的 `pdf_url` 为空也不再触发下载失败；只有没有合法本地 PDF 时才要求网络 PDF URL。E2 的页面解析和 PDF 下载失败会在 `data/raw/page/error/` 留下 best-effort HTML 快照，便于查看登录页、验证码页或出版社错误页。
 Optica 的摘要和 PDF 页面通常需要配置专属地区路由；在 `source_access.routes.optica` 设置后，Phase C 与 E2 的延迟页面解析、PDF 下载会共用该路由。APS 会尝试改写跨域 PDF 链接。实际下载失败会消耗当日 E2 配额，Accepted Paper 则记录为尚未出版并释放配额。
+MinerU 返回的 ZIP 会在解压前检查路径、符号链接、成员数量以及压缩/解压体积；超限或异常
+归档会作为该论文的解析失败记录，不会写出到论文输出目录之外。
 
 Phase C 与 E2 默认使用 Camoufox，并在浏览器启动或单篇页面/PDF任务失败时用
-Cloakbrowser 回退一次。首次安装或升级后需执行 `python -m camoufox fetch` 下载浏览器。
+Cloakbrowser 回退一次。首次安装或升级后需执行 `.venv/bin/python -m camoufox fetch` 下载浏览器。
 E2 会先关闭当前 Camoufox 会话，再启动 Cloakbrowser，避免两套同步 Playwright manager
 嵌套导致 `Sync API inside the asyncio loop`；切换成功后，同一出版社的剩余任务继续复用
 Cloakbrowser。若 fallback 无法启动，E2 会尝试恢复 Camoufox，并把失败隔离在当前论文。
+当前已验证的浏览器依赖为 Camoufox 0.5.6、Cloakbrowser 0.5.10、Playwright 1.62.0；
+`requirements.txt` 已固定这三个版本。不要用系统 Python 直接启动包含 Phase C 的流程，
+无桌面环境使用：
+
+```bash
+xvfb-run -a .venv/bin/python tools/run_pipeline.py --phases C \
+  --no-reset-mineru --no-reset-relevance
+```
+
+若出现 `screen.availHeight`、persistent profile 或浏览器启动异常，先确认没有残留
+`camoufox`/`cloakbrowser` 进程，再备份并重建对应来源的 profile；profile 只保存 Cookie
+和浏览器缓存，可安全重建：
+
+```bash
+profile_backup="/tmp/paperscrawler-session-aps-$(date +%Y%m%d-%H%M%S)"
+mv data/session_cached/aps "$profile_backup"
+mkdir -p data/session_cached/aps
+.venv/bin/python -m camoufox fetch
+```
+
+浏览器能够启动不代表出版社一定放行访问；若日志随后出现 `Just a moment...`、`Bot detection`
+或 `Cloudflare challenge`，说明 Python 环境已正常，剩余是来源站点的反爬/出口信誉问题，
+应按 `bot_retry_cooldown_hours` 重试策略处理。
 可在 `configs/settings.yaml` 调整：
 
 ```yaml
@@ -324,20 +364,21 @@ source_access:
     fallback_on_task_failure: true
 ```
 
-运行 `python tools/browser_backend_report.py` 可按阶段、出版社、后端和操作查看尝试数、
-成功数、回退数与平均耗时。该统计来自 SQLite 的 `browser_backend_events`，不会发起网络访问。审计写入失败只会产生 WARNING，不会把已经成功的页面抓取或下载改判为失败；浏览器 fallback 启动失败也按当前论文隔离。
+运行 `.venv/bin/python tools/browser_backend_report.py` 可按阶段、出版社、后端、操作和
+`fallback_kind` 查看尝试数、成功数、回退数与平均耗时。该统计来自 SQLite 的
+`browser_backend_events`，不会发起网络访问。审计写入失败只会产生 WARNING，不会把已经成功的页面抓取或下载改判为失败；浏览器 fallback 启动失败也按当前论文隔离。
 
 ### 预览报告
 
 ```bash
-python tools/preview_report.py --scope all --output /tmp/preview.md
-python tools/preview_report.py --scope week --date 2026-08-20 --output /tmp/week.md
-python tools/preview_report.py --scope today --output /tmp/today.md --no-explainer
+.venv/bin/python tools/preview_report.py --scope all --output /tmp/preview.md
+.venv/bin/python tools/preview_report.py --scope week --date 2026-08-20 --output /tmp/week.md
+.venv/bin/python tools/preview_report.py --scope today --output /tmp/today.md --no-explainer
 # 只生成截止日期以前入库的论文（不含 2026-08-17 当天）
-python tools/preview_report.py --scope all --before-date 2026-08-17 \
+.venv/bin/python tools/preview_report.py --scope all --before-date 2026-08-17 \
   --output data/reports/user/report_before_20260817.md
 # 同时同步到公开站点（默认不公开预览报告）
-python tools/preview_report.py --scope all --before-date 2026-08-17 \
+.venv/bin/python tools/preview_report.py --scope all --before-date 2026-08-17 \
   --output data/reports/user/report_before_20260817.md --export-public
 ```
 
@@ -350,9 +391,9 @@ python tools/preview_report.py --scope all --before-date 2026-08-17 \
 ### 发送指定报告
 
 ```bash
-python tools/send_report.py --report report_YYYYMMDD.md
-python tools/send_report.py --report report_YYYYMMDD.md --recipients a@example.com,b@example.com
-python tools/send_report.py --report report_YYYYMMDD.md --dry-run
+.venv/bin/python tools/send_report.py --report report_YYYYMMDD.md
+.venv/bin/python tools/send_report.py --report report_YYYYMMDD.md --recipients a@example.com,b@example.com
+.venv/bin/python tools/send_report.py --report report_YYYYMMDD.md --dry-run
 ```
 
 ## 关键词管理与效果评估
@@ -371,14 +412,14 @@ post-acceleration 和 PIC simulation 等兴趣点。新增兴趣点时添加一�
 先检查目录本身：
 
 ```bash
-python3 tools/keyword_audit.py
-python3 tools/keyword_audit.py --json
+.venv/bin/python tools/keyword_audit.py
+.venv/bin/python tools/keyword_audit.py --json
 ```
 
 也可以用抓取出的标题/摘要 JSONL 观察实际覆盖。每行至少包含 `title` 和 `abstract`：
 
 ```bash
-python3 tools/keyword_audit.py --corpus /path/to/title_abstract.jsonl
+.venv/bin/python tools/keyword_audit.py --corpus /path/to/title_abstract.jsonl
 ```
 
 ### Relevance benchmark
@@ -395,7 +436,7 @@ python3 tools/keyword_audit.py --corpus /path/to/title_abstract.jsonl
 和 F1：
 
 ```bash
-python3 tools/evaluate_relevance.py \
+.venv/bin/python tools/evaluate_relevance.py \
   --gold benchmarks/relevance_gold.jsonl \
   --predictions /path/to/predictions.jsonl
 ```
@@ -403,13 +444,13 @@ python3 tools/evaluate_relevance.py \
 已有人工审核记录时，可直接评估最新审核结论与最终 LLM 分类：
 
 ```bash
-python3 tools/evaluate_relevance.py --db data/papers.db
+.venv/bin/python tools/evaluate_relevance.py --db data/papers.db
 ```
 
 已有审核集主要来自通过旧摘要门禁的全文候选，不能代表被摘要阶段拒绝的论文。审计 Phase E 召回率时，应从旧 D 中按出版社和年份分层抽样：
 
 ```bash
-python3 tools/sample_relevance_audit.py \
+.venv/bin/python tools/sample_relevance_audit.py \
   --category D --model legacy --size 200 \
   --output /tmp/relevance-d-audit.jsonl
 ```
@@ -417,7 +458,7 @@ python3 tools/sample_relevance_audit.py \
 抽样使用固定 seed，并按各 publisher/year 在候选总体中的占比分配样本数；重复执行会得到相同结果。可用 `--seed` 更换样本，或用 `--stratify publisher|year|none` 改变分层方式。默认只读数据库并排除已有正式人工审核的记录。若要在 WebUI 中审核同一批样本，增加 cohort 名称：
 
 ```bash
-python3 tools/sample_relevance_audit.py \
+.venv/bin/python tools/sample_relevance_audit.py \
   --category D --model legacy --size 200 --seed 20260906 \
   --register-cohort legacy-d-20260906 \
   --output data/relevance_d_audit_20260906.jsonl
@@ -426,7 +467,7 @@ python3 tools/sample_relevance_audit.py \
 cohort 会保存标题、摘要、初筛结论和模型 ID 的输入快照，并记录总体规模、筛选条件、分层方式、seed 与样本哈希。同名注册只有在样本内容和抽样参数完全一致时才幂等返回；换 seed、修改筛选条件或总体变化导致样本变化时会拒绝写入，应使用新的 cohort 名称。旧版 cohort 没有快照时 WebUI 会明确警告。逐行填写 `gold_category`（A/B/C/D）和可选 `audit_notes` 后，同一 JSONL 已同时包含旧预测和人工标签，可直接评分：
 
 ```bash
-python3 tools/evaluate_relevance.py \
+.venv/bin/python tools/evaluate_relevance.py \
   --gold /tmp/relevance-d-audit.jsonl \
   --predictions /tmp/relevance-d-audit.jsonl
 ```
@@ -487,6 +528,9 @@ V4 Pro，不换掉主判 Flash，也不使用 GOAT 中用量成本过高的 GPT-
 | `formula_fix` | skip、force、concurrent_max、max_repair_rounds |
 | `ntfy` | enabled、timeout、title、priority |
 
+WebUI 触发配置重载时会先恢复代码中定义的启动默认值，再应用当前 YAML；因此从
+`settings.yaml` 删除字段等同于恢复默认值，不会继续沿用上一次热加载的旧值。
+
 #### LLM 协议与模型配置
 
 `llm.active_provider` 选择一套 `llm.providers` 配置。修改后会同时切换 relevance、relevance_escalation、fulltext_relevance、summary 和 formula 五个角色；运行时不会因 401、429 或服务错误自动跨 Provider 切换。`api_key_env` 只保存环境变量名，密钥值仍放在 `.env`。
@@ -532,7 +576,7 @@ llm:
 每套 Provider 必须包含五个角色且每个角色有 `model`。以下命令只请求模型目录，不发送 prompt：
 
 ```bash
-python tools/check_llm_config.py
+.venv/bin/python tools/check_llm_config.py
 ```
 
 返回码 0 表示全部存在，1 表示有缺失模型，2 表示鉴权、网络或目录格式错误。旧的全局 URL/Key 仅在未定义 `providers` 时生效，并输出弃用警告。
@@ -625,7 +669,7 @@ recipients:
 根目录的 `run_daily.sh` 和 `run_weekly.sh` 是 cron 包装脚本，内部调用
 `run_pipeline.py`；它们不是独立的流水线实现。已删除旧的
 `schedule_daily.py` 和 `schedule_weekly.py`，不要再使用旧路径。
-包装脚本默认调用 PATH 中的 `python`，conda/venv 环境可设置
+包装脚本默认调用仓库中的 `.venv/bin/python`，其他 conda/venv 环境可设置
 `PAPERSCRAWLER_PYTHON=/path/to/env/bin/python`；daily 脚本检测到 `xvfb-run` 时会自动使用它。
 
 ### `run_pipeline.py`
@@ -633,11 +677,11 @@ recipients:
 推荐的唯一流水线入口：
 
 ```bash
-python tools/run_pipeline.py --daily       # A-F
-python tools/run_pipeline.py --weekly      # G-H
-python tools/run_pipeline.py --all         # A-H，忽略 skip_phases
-python tools/run_pipeline.py --phases E,E2,E3,F
-python tools/run_pipeline.py --daily --dry-run
+.venv/bin/python tools/run_pipeline.py --daily       # A-F
+.venv/bin/python tools/run_pipeline.py --weekly      # G-H
+.venv/bin/python tools/run_pipeline.py --all         # A-H，忽略 skip_phases
+.venv/bin/python tools/run_pipeline.py --phases E,E2,E3,F
+.venv/bin/python tools/run_pipeline.py --daily --dry-run
 ```
 
 论文列表 `/papers?has_summary=true` 或页面上的“已生成总结”筛选会在数据库查询和分页计数阶段同时生效。
@@ -649,11 +693,11 @@ python tools/run_pipeline.py --daily --dry-run
 出现在旧报告中的论文：
 
 ```bash
-python tools/preview_report.py --scope all --output /tmp/report.md
-python tools/preview_report.py --scope all \
+.venv/bin/python tools/preview_report.py --scope all --output /tmp/report.md
+.venv/bin/python tools/preview_report.py --scope all \
   --before-date 2026-08-17 \
   --output data/reports/user/report_before_20260817.md
-python tools/preview_report.py --scope all \
+.venv/bin/python tools/preview_report.py --scope all \
   --output data/reports/user/report.md --export-public
 ```
 
@@ -667,10 +711,10 @@ python tools/preview_report.py --scope all \
 
 ```bash
 # 先确认将重建的报告和 created_date 窗口，不写入任何文件
-python tools/rebuild_historical_reports.py --dry-run
+.venv/bin/python tools/rebuild_historical_reports.py --dry-run
 
 # 重写 legacy/auto 中的 Markdown 与 .public.json，并同步当前 Astro 站点
-python tools/rebuild_historical_reports.py
+.venv/bin/python tools/rebuild_historical_reports.py
 ```
 
 工具默认合并扫描 `data/reports/legacy/` 与 `data/reports/auto/` 中的 `report_YYYYMMDD.md`。每份报告的范围是从上一份报告日期的次日（含）到当前报告日期（含）的 `created_date`；第一份报告包括更早的全部记录。累计首期只收录 A/B，后续窗口收录全部 A/B/C，并使用最新人工审核覆盖 LLM 分类。没有符合资格的论文时不会生成空报告。它不会修改数据库的 `report_date`，不会调用 LLM，也不会发送邮件。默认同步到 `report-site/src/data/reports` 和 `report-site/public/downloads`；`--report-dir PATH` 可重复指定以覆写报告来源，`--before DATE` 可限制重建截止日期，`--export-root` 与 `--download-root` 可覆盖站点目标，使用 `--no-export` 可交由随后 `deploy_report_site.py` 统一导出。
@@ -680,12 +724,12 @@ python tools/rebuild_historical_reports.py
 将 JSON sidecar 导出到静态站点数据目录，不重新运行 LLM，也不修改数据库：
 
 ```bash
-python tools/export_public_reports.py \
+.venv/bin/python tools/export_public_reports.py \
   --out report-site/src/data/reports \
   --markdown-out report-site/public/downloads
 
 # 多个来源目录可以重复 --source
-python tools/export_public_reports.py \
+.venv/bin/python tools/export_public_reports.py \
   --out /path/to/MySite/.generated/reports \
   --source data/reports/auto \
   --source data/reports/user
@@ -722,13 +766,13 @@ npm run build
 
 ```bash
 cd /path/to/PapersCrawler
-python3 tools/export_public_reports.py --out report-site/src/data/reports
+.venv/bin/python tools/export_public_reports.py --out report-site/src/data/reports
 ```
 
 一键构建并检查输出，但不上传：
 
 ```bash
-python3 tools/deploy_report_site.py --dry-run
+.venv/bin/python tools/deploy_report_site.py --dry-run
 ```
 
 首次部署前，在根目录 `.env` 填入以下三项（可参考 [`.env.example`](../.env.example) 的注释）：
@@ -776,9 +820,9 @@ MathML，最后由 Prince 排版。KaTeX CSS 与字体会复制到临时 HTML �
 ```bash
 cd report-site && npm ci
 cd ..
-python tools/convert_md_to_pdf.py data/reports/auto/report_YYYYMMDD.md
+.venv/bin/python tools/convert_md_to_pdf.py data/reports/auto/report_YYYYMMDD.md
 # 或指定目标位置
-python tools/convert_md_to_pdf.py /tmp/report.md /tmp/report.pdf
+.venv/bin/python tools/convert_md_to_pdf.py /tmp/report.md /tmp/report.pdf
 ```
 
 KaTeX 不支持的公式会在生成 PDF 前失败并打印严格解析错误；使用
@@ -816,10 +860,10 @@ PYTHONPATH=src /path/to/paperscrawler-venv/bin/python \
 
 | 工具 | 常用命令 |
 |---|---|
-| `send_report.py` | `python tools/send_report.py --report report_YYYYMMDD.md [--dry-run]` |
-| `import_local_pdf.py` | `python tools/import_local_pdf.py --doi <DOI> --pdf <PATH>` |
-| `fix_summary_formulas.py` | `python tools/fix_summary_formulas.py [--doi DOI] [--publisher NAME] [--dry-run] [--force]` |
-| `dedup_doi_case.py` | `python tools/dedup_doi_case.py --dry-run`；确认后去掉 `--dry-run` 执行一次性迁移 |
+| `send_report.py` | `.venv/bin/python tools/send_report.py --report report_YYYYMMDD.md [--dry-run]` |
+| `import_local_pdf.py` | `.venv/bin/python tools/import_local_pdf.py --doi <DOI> --pdf <PATH>` |
+| `fix_summary_formulas.py` | `.venv/bin/python tools/fix_summary_formulas.py [--doi DOI] [--publisher NAME] [--dry-run] [--force]` |
+| `dedup_doi_case.py` | `.venv/bin/python tools/dedup_doi_case.py --dry-run`；确认后去掉 `--dry-run` 执行一次性迁移 |
 
 ## 输出与数据
 
@@ -854,8 +898,8 @@ JSON sidecar 会直接省略这些字段和空容器。类似“部分参数未�
 ### 测试
 
 ```bash
-pytest tests/ -v
-pytest tests/ --cov=src --cov-branch --cov-report=term-missing
+.venv/bin/python -m pytest tests/ -v
+.venv/bin/python -m pytest tests/ --cov=src --cov-branch --cov-report=term-missing
 bash tests/real/run_all.sh
 ```
 
@@ -870,6 +914,20 @@ T3 会消耗真实 API/SMTP 配额，谨慎运行。当前覆盖率报告用于�
 `configs/settings.yaml` 中的 `skip_phases`，确认没有把所有阶段设为 true。
 
 LLM 返回 HTTP 400 时，先看日志中的响应正文；如果提示 `invalid thinking.type`，将对应角色的 `thinking` 改为 `disabled` 或 `adaptive`，不要把 OpenAI Chat 的 `enabled` 直接当作 Messages 参数。
+
+### Phase C 浏览器启动失败
+
+先检查运行解释器和浏览器依赖：
+
+```bash
+.venv/bin/python -c "import importlib.metadata as m; print(m.version('camoufox'), m.version('cloakbrowser'), m.version('playwright'))"
+.venv/bin/python -m camoufox fetch
+```
+
+期望输出版本为 `0.5.6 0.5.10 1.62.0`。随后使用 `run_daily.sh` 或上面的
+`xvfb-run ... --phases C`，不要直接使用未配置显示器的 `.venv/bin/python tools/run_pipeline.py`。
+若只有某个来源 profile 失败，按上文备份并重建该来源目录；若 profile 重建后仍能启动但页面
+返回 Cloudflare challenge，则不是 Python 环境故障。
 
 ### 摘要仍有实体或乱码
 
@@ -922,10 +980,10 @@ journalctl --user -u paperscrawler-web.service -n 100 --no-pager
 `CLOUDFLARE_PAGES_PROJECT` 完整有效，再运行：
 
 ```bash
-python tools/deploy_report_site.py --dry-run
+.venv/bin/python tools/deploy_report_site.py --dry-run
 ```
 
-检查通过后直接运行 `python tools/deploy_report_site.py`。Hugo 与 GitHub Pages 已停止维护。
+检查通过后直接运行 `.venv/bin/python tools/deploy_report_site.py`。Hugo 与 GitHub Pages 已停止维护。
 
 ## 相关文档
 

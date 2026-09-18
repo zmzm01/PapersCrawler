@@ -2,6 +2,41 @@
 
 > 本文只保留近期进展、当前决策和未决事项。完整历史流水账已归档至 [`docs/archive/tasks-legacy.md`](archive/tasks-legacy.md)。
 
+## 2026-09-18：WebUI 细节自然化（进行中）
+
+- 计划只调整 WebUI 的导航、页面层级、筛选工具栏、表格窄屏表现和异步状态反馈，不改变路由、数据库字段或流水线行为。
+- 目标是让中文默认界面更统一，移动端更容易操作，加载中/失败/空数据等状态更容易理解；完成后补充实际验证结果。
+
+## 2026-09-17：Publisher PDF 候选与 E2 快照修复
+
+- 定位 Nature Communications Article in Press 下载失败：CrossRef/OpenAlex 候选是文章页和 DOI 页，E2 曾把第一候选误当 PDF，跳过页面解析；Nature 实际下载链接为 `_reference.pdf`。
+- 修复为缺少 `pdf_url` 时优先执行 Publisher 页面解析，仅将明确的 PDF 候选交给下载器；审计 Nature、Science、APS、AIP、IOP、Cambridge 和 Optica，页面解析分别使用专属链接选择器或 `citation_pdf_url`，未发现其他同类解析器缺陷。
+- E2 的延迟页面访问、PDF 返回非 PDF 和下载异常均 best-effort 保存 HTML 快照到 `data/raw/page/error/`，不遮蔽原始错误；新增候选分类、Nature `_reference.pdf`、各类 Publisher 链接和 E2 快照回归测试。
+
+## 2026-09-17：项目 Review 缺陷修复
+
+- 修复 Publisher 页面空作者列表、空 PDF URL 和空页面日期覆盖 CrossRef/RSS 已有字段的数据
+  完整性问题，并增加部分页面响应回归测试。
+- 浏览器审计新增 `fallback_kind`、`proxy_route` 和 `retry_index` 的渐进迁移；报表现在区分
+  启动后端回退、任务后端回退与备用代理，避免把 Camoufox + 备用代理成功误读为
+  Cloakbrowser Challenge 成功。
+- 配置热重载先恢复不可变启动默认值，再应用当前 YAML；删除配置项不再残留上一次热加载值。
+- MinerU 远程结果 ZIP 增加下载/解压体积、成员数量、路径和符号链接校验；公开报告外链仅接受
+  HTTP(S)，WebUI 示例改为本机绑定。
+- 补齐流水线和工具中的 RSS、CrossRef、MinerU 与数据库客户端正常路径关闭，并统一文档使用
+  项目 `.venv` 执行 Python 和测试。完整离线测试 501 项通过。
+
+## 2026-09-16：浏览器运行环境固定与 Phase C 验证
+
+- 发现 9 月 15 日切换到项目 `.venv` 后，APS 首次 Phase C 运行出现 `screen.availHeight`
+  启动异常；当前 `.venv` 中 Camoufox 0.5.6、Cloakbrowser 0.5.10、Playwright 1.62.0
+  在 Xvfb 下可正常启动，未复现为稳定的 Python 依赖不兼容。
+- 将三个直接浏览器依赖固定到已验证版本；Phase C 实际启动 Camoufox 成功，APS 两篇页面
+  通过 fallback 成功写回。剩余 APS challenge 属于 Cloudflare/Bot Manager 拦截，不再归因于
+  Python 环境；完整补跑应遵守来源冷却，避免逐篇长时间等待。
+- 文档补充了 Xvfb 启动方式、版本检查和按来源备份重建持久化 profile 的恢复流程；本次未重跑
+  LLM、MinerU 或报告阶段。
+
 ## 2026-09-15：报告站长文阅读、公式与项目环境优化
 
 - 保留现有 C 类卡片展示，新增报告内全文元数据搜索与 A/B/C 组合过滤、匹配计数、移动端悬浮目录/返回顶部、复制 DOI/链接、篇序、下一篇操作和展开偏好记忆。

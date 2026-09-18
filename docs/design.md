@@ -103,7 +103,7 @@ LLM。清洗顺序是 HTML/XML 实体解码（包括双重编码的 `&amp;#xD;`�
 | 名称 | 用途 |
 |---|---|
 | `fulltext_download_events` | 每日/每出版社 PDF 尝试配额审计，失败也占额 |
-| `browser_backend_events` | Phase C/E2 浏览器后端、操作结果、耗时与回退审计 |
+| `browser_backend_events` | Phase C/E2 浏览器后端、操作结果、耗时、回退类型、代理路线与重试序号审计 |
 | `paper_fulltext_locations` | Crossref/OpenAlex/Publisher 全文候选地址及来源优先级 |
 | `relevance_reviews` | 追加式人工审核记录，保存结论、备注、审核人以及当时的 LLM 分类、confidence 和各阶段模型 ID 快照 |
 | `relevance_audit_items` | 摘要门禁抽查 cohort 的不可变抽样与旧初筛快照 |
@@ -137,7 +137,8 @@ LLM。清洗顺序是 HTML/XML 实体解码（包括双重编码的 `&amp;#xD;`�
 
 阶段开关位于 `configs/settings.yaml` 的 `skip_phases`。`--daily` / `--weekly` 遵守开关，`--all` 使用 `force=True` 忽略开关；强制运行期间只临时覆盖运行时 flag，阶段结束后恢复原配置。
 `pipeline.max_papers_per_phase` 是每个阶段的全局上限，不按 Publisher 重置。Phase F 的正常队列只查询全文终审成功且最终为 A/B 的论文，避免把 C/D 的历史 pending 标记反复扫描。
-运行时消费者统一通过 `from config import CFG` 读取可热加载配置。
+运行时消费者统一通过 `from config import CFG` 读取可热加载配置。热重载先从不可变的启动
+默认值重建 `CFG`，再应用当前 YAML，保证被删除的配置项恢复默认而不是残留旧值。
 
 ### LLM 协议适配
 
@@ -195,11 +196,20 @@ Publisher 页面不是相关性初筛的硬依赖。若 B 阶段已经成功写�
 CrossRef 请求失败或任一关键字段（标题、作者、日期、摘要）缺失时，B 阶段对同一 DOI 查询 OpenAlex singleton Work。OpenAlex 只补充数据库
 中缺失的字段，不覆盖 CrossRef 非空值；`abstract_inverted_index` 会重建为纯文本摘要。两者
 都没有摘要时才进入 Publisher Scraper。CrossRef `link` 和 OpenAlex 外部 OA locations 会进入
-`paper_fulltext_locations`，默认排除 `content.openalex.org` 托管下载。Phase C 摘要代理与
-Phase E2 PDF 路由隔离：E2 启动无代理浏览器，HTTP Session 设置 `trust_env=False`，强制使用
-机构网络出口；多个候选地址按来源优先级依次尝试。
+`paper_fulltext_locations`，默认排除 `content.openalex.org` 托管下载。缺少数据库 `pdf_url`
+时，E2 不把这些候选中的文章页或 DOI 页冒充 PDF；若存在 Publisher Scraper，先访问页面并
+解析页面提供的下载链接，再只把明确的 PDF 候选交给下载器。这样可处理 Nature
+Article in Press 使用的 `_reference.pdf` 等非标准文件名。Phase C 摘要代理与 Phase E2 PDF
+路由隔离：E2 启动无代理浏览器，HTTP Session 设置 `trust_env=False`，强制使用机构网络出口；
+多个已确认候选地址按来源优先级依次尝试。
 
-元数据合并采用非空覆盖：CrossRef 空字段不擦除 RSS 已有信息，OpenAlex 仅填空。OpenAlex
+浏览器运行时固定为 Python 3.12 项目环境中的 Camoufox 0.5.6、Cloakbrowser 0.5.10
+和 Playwright 1.62.0。这样避免仅使用宽范围依赖时重新解析出未经 Phase C 验证的组合；
+无桌面环境必须由 `xvfb-run` 提供显示器。持久化 profile 属于可重建缓存，单个 profile
+出现启动异常时应先备份并重建该来源目录，不应修改数据库状态或降级整个浏览器栈。
+
+元数据合并采用非空覆盖：CrossRef 空字段不擦除 RSS 已有信息，OpenAlex 仅填空，Publisher
+页面返回的空作者列表、PDF URL 或页面日期也不擦除已有上游字段。OpenAlex
 网络查询按配置并发执行，数据库合并仍在主线程串行完成。E2 后续成功时清除先前的 MinerU
 错误，避免状态与错误信息矛盾。
 
@@ -225,8 +235,8 @@ E2 使用 `fulltext_download_events` 通过事务占位，按 Asia/Shanghai 自�
   后保持隔离，不再无限重复启动浏览器。历史错误文本含 `bot block` 的旧记录也按隔离处理。
   `tools/run_pipeline.py --retry-bot-blocks` 可显式绕过冷却和隔离，并仅让已标记为 Bot 阻断的论文
   绕过摘要短路，执行一次人工强制重试；其他已有摘要的论文仍保持短路。
-- 来源站点访问支持 Cloudflare challenge reload、失败熔断、持久化浏览器上下文和 HTML 错误快照。`source_access.routes.<source>` 定义该来源的主访问路由，Phase C 与 E2 的延迟页面解析及 PDF 下载共用；常规 Phase C 抓取重试耗尽后，可用 `source_access.fallback_proxy_url` 启动独立代理上下文再尝试一次。`BasePublisherScraper` 在构造时初始化空 HTML，错误快照优先使用缓存内容，并在页面/事件循环已关闭时跳过 live content 读取，确保导航在生成页面内容前失败时不会被二次快照异常遮蔽。`import_local_pdf.py` 将 PDF 落盘和 MinerU 状态重置作为一次明确提交的数据库操作。
-- 浏览器后端通过统一适配层注入。Phase C 与 E2 默认使用 Camoufox；启动失败、单篇页面抓取失败或 PDF 下载链失败时，按配置使用 Cloakbrowser 回退一次。两个同步 Playwright manager 不得在同一线程嵌套：E2 切换后端前先关闭当前 downloader，成功后由 fallback 接管同一 publisher 的剩余任务；fallback 启动失败时尝试恢复主后端，保持后续论文可运行。E2 回退属于原下载尝试，不重复占用配额；Phase C 无法恢复主后端时继续保留可用 fallback。downloader 会持续携带后端角色，因此 fallback 接管后的所有后续事件仍正确标记 `is_fallback`。`browser_backend_events` 记录 phase、publisher、DOI、operation、backend、结果、耗时和回退标志，供可靠性评估；该审计是非阻塞旁路，写入异常只记录日志。
+- 来源站点访问支持 Cloudflare challenge reload、失败熔断、持久化浏览器上下文和 HTML 错误快照。`source_access.routes.<source>` 定义该来源的主访问路由，Phase C 与 E2 的延迟页面解析及 PDF 下载共用；常规 Phase C 抓取重试耗尽后，可用 `source_access.fallback_proxy_url` 启动独立代理上下文再尝试一次。`BasePublisherScraper` 在构造时初始化空 HTML，错误快照优先使用缓存内容，并在页面/事件循环已关闭时跳过 live content 读取，确保导航在生成页面内容前失败时不会被二次快照异常遮蔽；E2 的页面解析或 PDF 下载失败也会按 DOI 和操作类型保存诊断 HTML。`import_local_pdf.py` 将 PDF 落盘和 MinerU 状态重置作为一次明确提交的数据库操作。
+- 浏览器后端通过统一适配层注入。Phase C 与 E2 默认使用 Camoufox；启动失败、单篇页面抓取失败或 PDF 下载链失败时，按配置使用 Cloakbrowser 回退一次。两个同步 Playwright manager 不得在同一线程嵌套：E2 切换后端前先关闭当前 downloader，成功后由 fallback 接管同一 publisher 的剩余任务；fallback 启动失败时尝试恢复主后端，保持后续论文可运行。E2 回退属于原下载尝试，不重复占用配额；Phase C 无法恢复主后端时继续保留可用 fallback。downloader 会持续携带后端角色，因此 fallback 接管后的所有后续事件仍正确标记 `is_fallback`。`browser_backend_events` 还记录 `fallback_kind`（`launch_backend`、`task_backend`、`proxy` 或组合值）、`proxy_route` 与 `retry_index`，不能再把备用代理成功误读为 Cloakbrowser 成功；旧 `is_fallback` 字段继续兼容。该审计是非阻塞旁路，写入异常只记录日志。
 - LLM 请求支持指数退避和 circuit breaker。
 - LLM 支持按角色切换 OpenAI Chat Completions 与 Anthropic Messages 协议；HTTP 4xx 错误会保留有限长度的服务端响应正文，便于定位网关参数不兼容。
 
@@ -298,6 +308,11 @@ WebUI 使用 FastAPI + Jinja2，当前页面如下：
 | Relevance Review | `/relevance-review` | 全文终审、随机待审跳转和摘要抽查 cohort |
 | Review Detail | `/relevance-review/{doi}` | 查看摘要/全文/LLM 结果并提交审核 |
 
+WebUI 的表现层以中文为默认阅读语言，同时保留现有中英文切换。导航、页面标题、筛选控件和
+状态提示应使用同一套层级与间距；窄屏时侧栏折叠为可展开导航，论文表格和审核队列转为带字段
+标签的卡片。异步仪表盘必须区分加载、空数据和请求失败，避免把“尚未返回”误读为“没有数据”。
+这些调整只属于模板、CSS 和浏览器端交互，不改变 API、数据库 schema 或流水线状态语义。
+
 审核队列的详情、分页、随机审核与返回导航必须安全编码 DOI，并携带当前审核模式及筛选上下文，避免进入详情后静默重置用户已经设置的筛选条件。
 队列行同时提供整行键盘/鼠标入口和显式审核按钮；窄屏将表格转为带字段标签的卡片。详情保存期间禁用重复提交，并提供仅保存与保存后继续审核的键盘快捷键。
 
@@ -307,10 +322,12 @@ WebUI 使用 FastAPI + Jinja2，当前页面如下：
 
 - 报告下载使用 `resolve()` 和 `relative_to()` 防路径遍历。
 - 人工审核全文只允许从数据库记录的 `data/` 相对路径读取 `full.md`。
+- MinerU 远程结果 ZIP 在解压前校验成员路径、符号链接、文件数量、下载体积和解压总量。
 - WebUI 按数据库路径只执行一次 schema 初始化和文本迁移；审核详情使用 DOI 定点查询，避免翻页和保存时重复执行数秒级迁移。
 - 报告 Markdown 在浏览器端经过 DOMPurify 清理。
 - 响应包含 nosniff、clickjacking 和权限策略响应头。
 - 生产环境应由 Nginx 提供 TLS、认证、限速和访问源限制；不要直接暴露公网。
+- 公开报告外链只接受绝对 `http`/`https` URL，其他协议和无效 URL 不渲染为链接。
 
 ### WebUI 运行方式
 

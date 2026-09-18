@@ -22,19 +22,20 @@ RSS / CrossRef → 元数据补全 → 页面爬取 → 标题/摘要初筛
 
 页面抓取与 Cloudflare 绕过默认使用 [Camoufox](https://camoufox.com/)，
 并可在启动或单篇任务失败时自动回退到 cloakbrowser；切换后端前会关闭当前
-Playwright 会话，避免同步运行循环冲突。
+Playwright 会话，避免同步运行循环冲突。浏览器依赖版本已固定，Phase C/E2
+应通过项目 `.venv` 和 `xvfb-run` 启动。
 特此致谢。
 
 ## 特性
 
 - **9 阶段流水线**（A-RSS/A-CR → B → C → E → E2 → E3 → F → G → H），SQLite 状态驱动，断点续跑
-- **多源元数据**：RSS Feed + CrossRef ISSN 查询，随后用 OpenAlex 按 DOI 补全缺失字段；各来源按非空字段合并
+- **多源元数据**：RSS Feed + CrossRef ISSN 查询，随后用 OpenAlex 按 DOI 补全缺失字段；CrossRef、OpenAlex 和 Publisher 页面均按非空字段合并，避免部分响应擦除已有作者、日期或 PDF 地址
 - **人工校准的两阶段 LLM 四级相关性分类**（A/B/C/D）：标题/摘要初筛后对候选做全文终审；可按类别变化触发独立模型复核，当前重点检查高风险 `C → A/B`，并持久化各阶段模型 ID；有效 A/B 进入完整总结，C 以轻量“邻近观察”进入报告，补充严格口径与 prompt 局限可能遗漏的阅读线索
 - **可审计的研究范围管理**：`keyword_catalog` 独立维护术语、别名和子域映射，不把单个关键词命中误当成相关性结论；附带覆盖审计和人工标注 benchmark 评分工具
 - **可审计的报告方法**：公开站点说明总结系统 Prompt 与论文输入方式；报告渲染会隐藏空字段并规范结构化字段之间的标点
 - **25 个期刊覆盖**：APS(9) / AIP(6) / Nature(4) / Science(2) / Optica(2) / Cambridge(1) / IOP(1)
-- **来源站点访问策略**：Camoufox 持久化上下文 + 浏览器指纹伪装 + 真人节奏 + Cloakbrowser 独占式自动回退 + 失败熔断；回退失败按单篇隔离，旁路审计不影响抓取；已有 CrossRef/OpenAlex 摘要时跳过页面访问，Bot Manager 阻断自动冷却/隔离；可为 Optica 等来源配置专属访问路由，Phase C 与 E2 共用
-- **CLI + WebUI 双模式**：CLI 适合运行/调度，WebUI 提供监控、报告阅览、相关性人工审核、随机待审跳转和独立的旧摘要 D 类比例分层抽查
+- **来源站点访问策略**：Camoufox 持久化上下文 + 浏览器指纹伪装 + 真人节奏 + Cloakbrowser 独占式自动回退 + 失败熔断；审计区分启动后端回退、任务后端回退和备用代理，回退失败按单篇隔离；已有 CrossRef/OpenAlex 摘要时跳过页面访问，E2 需要全文时再从 Publisher 页面解析真实 PDF 链接（兼容 Nature Article in Press），Bot Manager 阻断自动冷却/隔离；可为 Optica 等来源配置专属访问路由，Phase C 与 E2 共用
+- **CLI + WebUI 双模式**：CLI 适合运行/调度，WebUI 提供适配桌面与移动端的监控、报告阅览、相关性人工审核、随机待审跳转和独立的旧摘要 D 类比例分层抽查
 - **连续审核体验**：人工审核支持整行进入、移动端卡片布局和保存快捷键，详情、返回、分页与随机跳转保留当前筛选上下文
 - **统一流水线入口**：日常、每周和全流程运行均通过 `tools/run_pipeline.py`
 - **按日分文件日志**：运行日志按日期保存并自动清理旧文件，配套工具可直接统计 WARNING/ERROR；支持用 `PAPERSCRAWLER_LOG_DIR` 隔离测试日志，避免单文件持续膨胀
@@ -83,7 +84,7 @@ xvfb-run -a .venv/bin/python tools/run_pipeline.py --all      # 无头服务器�
 启动 Web UI（手动调试）：
 
 ```bash
-LOG_LEVEL=INFO PYTHONPATH=src uvicorn src.web.app:app --host 127.0.0.1 --port 8080
+LOG_LEVEL=INFO PYTHONPATH=src .venv/bin/python -m uvicorn src.web.app:app --host 127.0.0.1 --port 8080
 ```
 
 日常运行推荐使用 systemd 管理 WebUI，使其在后台常驻、开机启动并在异常退出后自动重启。
@@ -146,8 +147,8 @@ cron 调度。WebUI 不启动浏览器抓取；无头服务器的 `xvfb-run` 只
 ## 测试
 
 ```bash
-pytest tests/ -v                                      # T1/T2 离线测试
-pytest tests/ --cov=src --cov-branch --cov-report=term-missing  # 覆盖率
+.venv/bin/python -m pytest tests/ -v                  # T1/T2 离线测试
+.venv/bin/python -m pytest tests/ --cov=src --cov-branch --cov-report=term-missing  # 覆盖率
 bash tests/real/run_all.sh                            # T3 真实 API 集成测试（需 .env）
 ```
 
