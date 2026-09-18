@@ -22,17 +22,19 @@ config.py
   - 用户可修改 configs/settings.yaml 和 configs/prompts/*.yaml 调整运行参数和提示词
 """
 
+import copy
 import logging
 import os
 from pathlib import Path
 from types import SimpleNamespace
 
+import yaml
+from dotenv import load_dotenv
+
 from common import (
     LLM_PROTOCOL_OPENAI_CHAT,
     build_llm_endpoint_url,
 )
-from dotenv import load_dotenv
-import yaml
 
 # 从 .env 文件加载密钥（如不存在则静默跳过）
 load_dotenv()
@@ -777,6 +779,17 @@ def _apply_settings(settings):
         CFG.EMAIL_TEMPLATE_NAME = email_default
 
 
+# Keep an immutable per-process baseline so removing a YAML key during a hot
+# reload restores its documented default instead of retaining a stale value.
+_CFG_DEFAULTS = copy.deepcopy(vars(CFG))
+
+
+def _reset_config_defaults():
+    """Restore runtime configuration to its immutable startup defaults."""
+    vars(CFG).clear()
+    vars(CFG).update(copy.deepcopy(_CFG_DEFAULTS))
+
+
 # 模块加载时执行初始覆盖
 _SOURCE_SETTINGS = load_settings()
 if _SOURCE_SETTINGS:
@@ -1129,9 +1142,8 @@ def reload_config():
     调用后 ``CFG`` 的属性（SKIP_PHASE_*、LLM_API_*、SUMMARIES_PROMPT 等）
     将更新为 YAML 文件中的最新值。**无需重启进程。**
     """
-    _settings = load_settings()
-    if _settings:
-        _apply_settings(_settings)
+    _reset_config_defaults()
+    _apply_settings(load_settings() or {})
 
 
 # 注意：_check_mineru_token() 不再在模块导入时自动调用。

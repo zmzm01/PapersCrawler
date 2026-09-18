@@ -107,6 +107,29 @@ def test_named_llm_provider_validation(monkeypatch):
     settings = _provider_settings("missing")
     with pytest.raises(ValueError, match="Unknown LLM provider"):
         config._resolve_llm_provider(settings["llm"])
+
+
+def test_reload_config_restores_removed_keys(monkeypatch):
+    """A deleted YAML setting restores its startup default on reload."""
+    original_runtime = copy.deepcopy(vars(config.CFG))
+    try:
+        monkeypatch.setattr(
+            config,
+            "load_settings",
+            lambda: {"pipeline": {"max_papers_per_phase": 7}},
+        )
+        config.reload_config()
+        assert config.CFG.MAX_PAPERS_PER_PHASE == 7
+
+        monkeypatch.setattr(config, "load_settings", lambda: {})
+        config.reload_config()
+        assert (
+            config.CFG.MAX_PAPERS_PER_PHASE
+            == config._CFG_DEFAULTS["MAX_PAPERS_PER_PHASE"]
+        )
+    finally:
+        vars(config.CFG).clear()
+        vars(config.CFG).update(original_runtime)
     settings = _provider_settings()
     monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
     with pytest.raises(ValueError, match="OPENROUTER_API_KEY"):
