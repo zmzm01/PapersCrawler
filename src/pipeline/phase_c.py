@@ -300,10 +300,12 @@ def phase_c_publisher(db, publishers):
                     publisher_key,
                     browser_backend=CFG.BROWSER_FALLBACK_BACKEND,
                 )
+                scraper.is_fallback_backend = True
                 record_browser_event(
                     db, "C", publisher_key, None, "launch",
                     CFG.BROWSER_FALLBACK_BACKEND, "success",
-                    is_fallback=True,
+                    is_fallback=True, fallback_kind="launch_backend",
+                    retry_index=1,
                 )
             except Exception as fallback_error:
                 logger.error(
@@ -406,7 +408,23 @@ def phase_c_publisher(db, publishers):
 
                 for attempt, is_proxy_fallback, backend_override in retry_plan:
                     is_fallback = is_proxy_fallback or bool(backend_override)
+                    fallback_kind = None
+                    if backend_override and is_proxy_fallback:
+                        fallback_kind = "task_backend_proxy"
+                    elif backend_override:
+                        fallback_kind = "task_backend"
+                    elif is_proxy_fallback:
+                        fallback_kind = "proxy"
+                    proxy_route = "fallback" if is_proxy_fallback else None
                     attempt_scraper = scraper
+                    launch_fallback_active = bool(getattr(
+                        attempt_scraper, "is_fallback_backend", False,
+                    ))
+                    audit_is_fallback = is_fallback or launch_fallback_active
+                    audit_fallback_kind = (
+                        fallback_kind
+                        or ("launch_backend" if launch_fallback_active else None)
+                    )
                     fallback_scraper = None
                     attempt_started = time.monotonic()
                     try:
@@ -549,7 +567,10 @@ def phase_c_publisher(db, publishers):
                             duration_ms=round(
                                 (time.monotonic() - attempt_started) * 1000
                             ),
-                            is_fallback=is_fallback,
+                            is_fallback=audit_is_fallback,
+                            fallback_kind=audit_fallback_kind,
+                            proxy_route=proxy_route,
+                            retry_index=attempt,
                         )
                         if is_fallback:
                             logger.info(
@@ -590,7 +611,10 @@ def phase_c_publisher(db, publishers):
                             duration_ms=round(
                                 (time.monotonic() - attempt_started) * 1000
                             ),
-                            is_fallback=is_fallback,
+                            is_fallback=audit_is_fallback,
+                            fallback_kind=audit_fallback_kind,
+                            proxy_route=proxy_route,
+                            retry_index=attempt,
                         )
                         # If parse_page() raised an error and the HTML contains
                         # bot-detection markers, treat it as a bot block and
@@ -652,6 +676,7 @@ def phase_c_publisher(db, publishers):
                                         publisher_key,
                                         browser_backend=fallback_backend,
                                     )
+                                    scraper.is_fallback_backend = True
                                     scraper.prewarm()
                                     logger.info(
                                         "Retaining fallback backend for %s",

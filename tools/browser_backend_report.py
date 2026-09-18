@@ -19,11 +19,15 @@ def main():
     if not rows:
         print("No browser backend events recorded.")
         return
-    print("phase\tpublisher\tbackend\toperation\tattempts\tsuccess\tfallback\tavg_ms")
+    print(
+        "phase\tpublisher\tbackend\toperation\tfallback_kind\t"
+        "attempts\tsuccess\tfallback\tavg_ms"
+    )
     for row in rows:
         print(
             f"{row['phase']}\t{row['publisher'] or '-'}\t{row['backend']}\t"
-            f"{row['operation']}\t{row['attempts']}\t{row['successes']}\t"
+            f"{row['operation']}\t{row['fallback_kind'] or '-'}\t"
+            f"{row['attempts']}\t{row['successes']}\t"
             f"{row['fallback_attempts']}\t{row['average_duration_ms'] or '-'}"
         )
 

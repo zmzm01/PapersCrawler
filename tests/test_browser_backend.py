@@ -69,6 +69,7 @@ def test_browser_backend_audit_summary(tmp_path):
         database.record_browser_backend_event(
             "C", "aps", "10/test", "page_fetch", "cloakbrowser", "success",
             duration_ms=200, is_fallback=True,
+            fallback_kind="task_backend", retry_index=1,
         )
         rows = database.get_browser_backend_summary()
 
@@ -76,6 +77,39 @@ def test_browser_backend_audit_summary(tmp_path):
     cloak = next(row for row in rows if row["backend"] == "cloakbrowser")
     assert cloak["successes"] == 1
     assert cloak["fallback_attempts"] == 1
+    assert cloak["fallback_kind"] == "task_backend"
+
+
+def test_browser_backend_audit_migrates_fallback_details(tmp_path):
+    """Legacy audit tables gain fields that disambiguate fallback reasons."""
+    database = DatabaseClient(tmp_path / "legacy.db")
+    database.conn.execute(
+        """CREATE TABLE browser_backend_events (
+               id INTEGER PRIMARY KEY AUTOINCREMENT,
+               attempted_at TEXT NOT NULL,
+               phase TEXT NOT NULL,
+               publisher TEXT,
+               doi TEXT,
+               operation TEXT NOT NULL,
+               backend TEXT NOT NULL,
+               outcome TEXT NOT NULL,
+               failure_kind TEXT,
+               error TEXT,
+               duration_ms INTEGER,
+               is_fallback INTEGER NOT NULL DEFAULT 0
+           )"""
+    )
+    database.conn.commit()
+
+    database.init_db_papers()
+
+    columns = {
+        row["name"] for row in database.conn.execute(
+            "PRAGMA table_info(browser_backend_events)"
+        )
+    }
+    database.close()
+    assert {"fallback_kind", "proxy_route", "retry_index"} <= columns
 
 
 def test_browser_audit_failure_does_not_interrupt_pipeline(caplog):

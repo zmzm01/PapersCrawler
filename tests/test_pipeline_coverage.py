@@ -613,6 +613,7 @@ def test_phase_c_retains_fallback_when_primary_restore_fails(monkeypatch):
     class FakeDB:
         def __init__(self):
             self.updated = []
+            self.browser_events = []
 
         def get_papers_by_status(self, *_args):
             return []
@@ -625,6 +626,9 @@ def test_phase_c_retains_fallback_when_primary_restore_fails(monkeypatch):
 
         def update_error_message(self, *_args):
             return None
+
+        def record_browser_backend_event(self, *args, **kwargs):
+            self.browser_events.append((args, kwargs))
 
     monkeypatch.setattr(phase_c, "create_scraper", fake_create)
     monkeypatch.setattr(
@@ -656,6 +660,12 @@ def test_phase_c_retains_fallback_when_primary_restore_fails(monkeypatch):
     )
 
     assert database.updated == ["10/one", "10/two"]
+    second_paper_success = next(
+        kwargs
+        for args, kwargs in database.browser_events
+        if args[2] == "10/two" and args[5] == "success"
+    )
+    assert second_paper_success["fallback_kind"] == "launch_backend"
 
 
 def test_phase_e2_lazy_fallback_launch_failure_is_isolated(monkeypatch,

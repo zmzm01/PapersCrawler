@@ -50,6 +50,8 @@ def _launch_downloader(db, publisher, downloader_class, session_dir, proxy,
                 "E2", publisher, None, "launch", backend, "success",
                 duration_ms=round((time.monotonic() - started) * 1000),
                 is_fallback=is_fallback,
+                fallback_kind="launch_backend" if is_fallback else None,
+                retry_index=index,
             )
             return downloader
         except Exception as error:
@@ -60,6 +62,8 @@ def _launch_downloader(db, publisher, downloader_class, session_dir, proxy,
                 failure_kind="launch_error", error=str(error),
                 duration_ms=round((time.monotonic() - started) * 1000),
                 is_fallback=is_fallback,
+                fallback_kind="launch_backend" if is_fallback else None,
+                retry_index=index,
             )
             downloader.close()
     raise last_error
@@ -68,6 +72,17 @@ def _launch_downloader(db, publisher, downloader_class, session_dir, proxy,
 def _is_fallback_downloader(downloader):
     """Return whether the active downloader represents a fallback backend."""
     return bool(getattr(downloader, "is_fallback_backend", False))
+
+
+def _fallback_event_fields(downloader):
+    """Return unambiguous audit fields for the active downloader backend."""
+    if not _is_fallback_downloader(downloader):
+        return {"is_fallback": False}
+    return {
+        "is_fallback": True,
+        "fallback_kind": "task_backend",
+        "retry_index": 1,
+    }
 
 
 def _switch_downloader_backend(db, publisher, downloader, downloader_class,
@@ -174,8 +189,6 @@ def phase_e2_mineru(db):
 
     logger.info(f"Phase E2: {len(papers_with_pdf)} PDFs pending")
 
-    parser = MinerUParser(CFG.MINERU_TOKEN)
-
     # Reserve quota before launching any browser. Existing valid local PDFs
     # do not consume quota; failed network attempts do.
     reserved = []
@@ -213,6 +226,8 @@ def phase_e2_mineru(db):
     if not papers_with_pdf:
         logger.info("Phase E2: no papers admitted by download quota")
         return
+
+    parser = MinerUParser(CFG.MINERU_TOKEN)
 
     # Group papers by publisher for per-publisher scraper with proper proxy
     papers_by_publisher = {}
@@ -317,7 +332,7 @@ def phase_e2_mineru(db):
                             duration_ms=round(
                                 (time.monotonic() - started) * 1000
                             ),
-                            is_fallback=_is_fallback_downloader(downloader),
+                            **_fallback_event_fields(downloader),
                         )
                     else:
                         raise RuntimeError(
@@ -333,7 +348,7 @@ def phase_e2_mineru(db):
                         duration_ms=round(
                             (time.monotonic() - started) * 1000
                         ),
-                        is_fallback=_is_fallback_downloader(downloader),
+                        **_fallback_event_fields(downloader),
                     )
                     logger.warning(
                         f"Lazy fetch failed [{doi}]: {e}"
@@ -382,6 +397,8 @@ def phase_e2_mineru(db):
                                         (time.monotonic() - fallback_started)
                                         * 1000
                                     ), is_fallback=True,
+                                    fallback_kind="task_backend",
+                                    retry_index=1,
                                 )
                             except Exception as fallback_error:
                                 record_browser_event(
@@ -395,6 +412,8 @@ def phase_e2_mineru(db):
                                         (time.monotonic() - fallback_started)
                                         * 1000
                                     ), is_fallback=True,
+                                    fallback_kind="task_backend",
+                                    retry_index=1,
                                 )
                 downloader.page.wait_for_timeout(3000)
 
@@ -474,9 +493,7 @@ def phase_e2_mineru(db):
                                             (time.monotonic() - download_started)
                                             * 1000
                                         ),
-                                        is_fallback=_is_fallback_downloader(
-                                            downloader,
-                                        ),
+                                        **_fallback_event_fields(downloader),
                                     )
                                     break
                                 download_errors.append(
@@ -491,9 +508,7 @@ def phase_e2_mineru(db):
                                         (time.monotonic() - download_started)
                                         * 1000
                                     ),
-                                    is_fallback=_is_fallback_downloader(
-                                        downloader,
-                                    ),
+                                    **_fallback_event_fields(downloader),
                                 )
                             except Exception as error:
                                 record_browser_event(
@@ -506,9 +521,7 @@ def phase_e2_mineru(db):
                                         (time.monotonic() - download_started)
                                         * 1000
                                     ),
-                                    is_fallback=_is_fallback_downloader(
-                                        downloader,
-                                    ),
+                                    **_fallback_event_fields(downloader),
                                 )
                                 download_errors.append(f"{candidate_url}: {error}")
                         if (
@@ -551,6 +564,8 @@ def phase_e2_mineru(db):
                                                     (time.monotonic()
                                                      - download_started) * 1000
                                                 ), is_fallback=True,
+                                                fallback_kind="task_backend",
+                                                retry_index=1,
                                             )
                                             break
                                         record_browser_event(
@@ -565,6 +580,8 @@ def phase_e2_mineru(db):
                                                 (time.monotonic()
                                                  - download_started) * 1000
                                             ), is_fallback=True,
+                                            fallback_kind="task_backend",
+                                            retry_index=1,
                                         )
                                         download_errors.append(
                                             "fallback "
@@ -583,6 +600,8 @@ def phase_e2_mineru(db):
                                                 (time.monotonic()
                                                  - download_started) * 1000
                                             ), is_fallback=True,
+                                            fallback_kind="task_backend",
+                                            retry_index=1,
                                         )
                                         download_errors.append(
                                             f"fallback {candidate_url}: {error}"
@@ -666,4 +685,7 @@ def phase_e2_mineru(db):
             except Exception:
                 pass
 
+    close_parser = getattr(parser, "close", None)
+    if close_parser:
+        close_parser()
     logger.info(f"Phase E2 done: {success_count} success, {failed_count} failed")
