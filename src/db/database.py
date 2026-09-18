@@ -386,7 +386,10 @@ class DatabaseClient:
             failure_kind TEXT,
             error TEXT,
             duration_ms INTEGER,
-            is_fallback INTEGER NOT NULL DEFAULT 0
+            is_fallback INTEGER NOT NULL DEFAULT 0,
+            fallback_kind TEXT,
+            proxy_route TEXT,
+            retry_index INTEGER
         )
         """)
         self.conn.execute("""
@@ -534,6 +537,13 @@ class DatabaseClient:
                 col_def, table_name="fulltext_download_events",
             )
 
+        for col_def in [
+            "fallback_kind TEXT", "proxy_route TEXT", "retry_index INTEGER",
+        ]:
+            self._add_column_if_missing(
+                col_def, table_name="browser_backend_events",
+            )
+
         # ---- 迁移: 为旧数据库添加 MinerU 列 (如果不存在) ----
         # SQLite 3.35.0+ 支持 ALTER TABLE ADD COLUMN IF NOT EXISTS
         mineru_columns = [
@@ -627,7 +637,7 @@ class DatabaseClient:
         try:
             if table_name not in {
                     "papers", "fulltext_download_events", "relevance_reviews",
-                    "relevance_audit_items",
+                    "relevance_audit_items", "browser_backend_events",
             }:
                 raise ValueError(f"Unsupported migration table: {table_name}")
             self.conn.execute(
@@ -1158,8 +1168,14 @@ class DatabaseClient:
                 abstract_source = CASE
                     WHEN ? != '' AND COALESCE(abstract, '') = ''
                     THEN 'publisher' ELSE abstract_source END,
-                authors_json = ?, pdf_url = ?,
-                paperdate_page = ?,
+                authors_json = CASE
+                    WHEN TRIM(COALESCE(?, '')) NOT IN ('', '[]')
+                    THEN ? ELSE authors_json END,
+                pdf_url = CASE
+                    WHEN TRIM(COALESCE(?, '')) != '' THEN ? ELSE pdf_url END,
+                paperdate_page = CASE
+                    WHEN TRIM(COALESCE(?, '')) != ''
+                    THEN ? ELSE paperdate_page END,
                 publisher_page_fetched_status = ?,
                 publisher_page_fetched_date = ?,
                 publisher_page_fetched_error = NULL,
@@ -1168,8 +1184,13 @@ class DatabaseClient:
                 publisher_page_failure_kind = NULL
             WHERE doi = ?
             """,
-            (abstract, abstract, abstract, authors_json, pdf_url, paperdate_page,
-             status, status_date, doi),
+            (
+                abstract, abstract, abstract,
+                authors_json, authors_json,
+                pdf_url, pdf_url,
+                paperdate_page, paperdate_page,
+                status, status_date, doi,
+            ),
         )
         self.conn.commit()
 
@@ -2290,31 +2311,34 @@ class DatabaseClient:
     def record_browser_backend_event(self, phase, publisher, doi, operation,
                                      backend, outcome, failure_kind=None,
                                      error=None, duration_ms=None,
-                                     is_fallback=False):
+                                     is_fallback=False, fallback_kind=None,
+                                     proxy_route=None, retry_index=None):
         """Persist one browser backend attempt for reliability analysis."""
         self.conn.execute(
             """INSERT INTO browser_backend_events
                (attempted_at, phase, publisher, doi, operation, backend,
-                outcome, failure_kind, error, duration_ms, is_fallback)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                outcome, failure_kind, error, duration_ms, is_fallback,
+                fallback_kind, proxy_route, retry_index)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             (datetime.now(ZoneInfo("Asia/Shanghai")).isoformat(), phase,
              publisher, doi, operation, backend, outcome, failure_kind,
-             (error or "")[:500], duration_ms, int(bool(is_fallback))),
+             (error or "")[:500], duration_ms, int(bool(is_fallback)),
+             fallback_kind, proxy_route, retry_index),
         )
         self.conn.commit()
 
     def get_browser_backend_summary(self):
         """Return aggregate browser reliability statistics."""
         rows = self.conn.execute(
-            """SELECT phase, publisher, backend, operation,
+            """SELECT phase, publisher, backend, operation, fallback_kind,
                       COUNT(*) AS attempts,
                       SUM(CASE WHEN outcome = 'success' THEN 1 ELSE 0 END)
                           AS successes,
                       SUM(is_fallback) AS fallback_attempts,
                       ROUND(AVG(duration_ms), 1) AS average_duration_ms
                FROM browser_backend_events
-               GROUP BY phase, publisher, backend, operation
-               ORDER BY phase, publisher, backend, operation"""
+               GROUP BY phase, publisher, backend, operation, fallback_kind
+               ORDER BY phase, publisher, backend, operation, fallback_kind"""
         ).fetchall()
         return [dict(row) for row in rows]
 
@@ -2990,6 +3014,7 @@ class DatabaseClient:
         started_text = str(run_started_at)
 
         def collect(status_column, date_column, category_column=None):
+            """Collect status and optional category counts for one phase."""
             rows = self.conn.execute(
                 f"SELECT COALESCE({status_column}, 'pending') AS status, "
                 f"COUNT(*) AS count FROM papers "

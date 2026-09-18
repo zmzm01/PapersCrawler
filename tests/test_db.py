@@ -182,6 +182,35 @@ def test_update_publisher_page(db):
     assert papers[0]["publisher_page_fetched_status"] == "success"
 
 
+def test_publisher_empty_fields_preserve_existing_metadata(db):
+    """Empty publisher fields must not erase useful upstream metadata."""
+    db.insert_rss_basicinfo(
+        "10.0000/preserve", "T", "http://page", "J", "pub", "2025",
+    )
+    authors_json = json.dumps([{"name": "CrossRef Author"}])
+    db.update_crossref_metadata(
+        "10.0000/preserve", "T", authors_json, "2026-01-01", "",
+        [{"url": "https://example.test/paper.pdf"}],
+    )
+    db.conn.execute(
+        "UPDATE papers SET pdf_url = ? WHERE doi = ?",
+        ("https://example.test/paper.pdf", "10.0000/preserve"),
+    )
+    db.conn.commit()
+
+    db.update_publisher_page(
+        "10.0000/preserve", "Publisher abstract", "[]", "", "",
+        FetchStatus.SUCCESS.value, "2026-01-02T00:00:00",
+    )
+
+    paper = db.get_all_papers()[0]
+    assert paper["abstract"] == "Publisher abstract"
+    assert paper["authors_json"] == authors_json
+    assert paper["pdf_url"] == "https://example.test/paper.pdf"
+    assert paper["paperdate_page"] is None
+    assert paper["paperdate_crossref"] == "2026-01-01"
+
+
 # ---- Phase E: LLM 相关性 ----
 
 def test_update_llm_relevance(db):
