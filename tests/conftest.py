@@ -14,3 +14,13 @@ _TEST_LOG_ROOT = tempfile.TemporaryDirectory(prefix="paperscrawler-pytest-")
 os.environ["PAPERSCRAWLER_LOG_DIR"] = _TEST_LOG_ROOT.name
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
+
+
+import pytest
+
+
+@pytest.fixture(autouse=True)
+def disable_production_proxy_pool(monkeypatch):
+    """Keep offline tests independent of the machine's live proxy pool."""
+    from config import CFG
+    monkeypatch.setattr(CFG, "PHASE_C_POOL", {"enabled": False})

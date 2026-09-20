@@ -34,7 +34,7 @@ class BrowserBackendSession:
 
 
 def launch_browser_backend(backend, user_data_dir, proxy=None,
-                           headless=False, humanize=True):
+                           headless=False, humanize=True, launch_options=None):
     """Launch a persistent Playwright context using the selected backend.
 
     Parameters
@@ -49,6 +49,8 @@ def launch_browser_backend(backend, user_data_dir, proxy=None,
         Whether to launch without a visible browser window.
     humanize : bool, optional
         Whether to enable backend-provided human cursor movement.
+    launch_options : dict, optional
+        Playwright launch timeout and process environment overrides.
 
     Returns
     -------
@@ -68,6 +70,7 @@ def launch_browser_backend(backend, user_data_dir, proxy=None,
             headless=headless,
             proxy=proxy,
             humanize=humanize,
+            **(launch_options or {}),
         )
         try:
             context = manager.__enter__()
@@ -83,5 +86,6 @@ def launch_browser_backend(backend, user_data_dir, proxy=None,
         headless=headless,
         proxy=proxy,
         humanize=humanize,
+        **(launch_options or {}),
     )
     return BrowserBackendSession(normalized, context)

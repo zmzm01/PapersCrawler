@@ -360,6 +360,9 @@ CFG.NON_RESEARCH_KEYWORDS = [
 # ---------- 爬虫参数 ----------
 CFG.PUBLISHER_PAGE_DELAY_MIN = 3
 CFG.PUBLISHER_PAGE_DELAY_MAX = 5
+CFG.PUBLISHER_PAPER_BUDGET_SECONDS = 180
+CFG.PUBLISHER_PREWARM_BUDGET_SECONDS = 30
+CFG.PUBLISHER_NAVIGATION_TIMEOUT_SECONDS = 30
 CFG.PUBLISHER_MAX_CONSECUTIVE_FAILURES = 3
 # Cloudflare challenge 页处理：检测到「请稍候…」等挑战页后，reload 的次数上限
 # （reload 时持久化 context 中已写入 cf_clearance cookie，可直接放行）。
@@ -370,6 +373,7 @@ CFG.PUBLISHER_PROXY = {
     "optica": {"server": "http://127.0.0.1:10808"},
 }
 CFG.PUBLISHER_FALLBACK_PROXY_URL = ""
+CFG.PHASE_C_POOL = {"enabled": False}
 CFG.BROWSER_PRIMARY_BACKEND = "camoufox"
 CFG.BROWSER_FALLBACK_BACKEND = "cloakbrowser"
 CFG.BROWSER_FALLBACK_ON_TASK_FAILURE = True
@@ -703,6 +707,12 @@ def _apply_settings(settings):
     ps = source_access
     CFG.PUBLISHER_PAGE_DELAY_MIN = ps.get("page_delay_min", CFG.PUBLISHER_PAGE_DELAY_MIN)
     CFG.PUBLISHER_PAGE_DELAY_MAX = ps.get("page_delay_max", CFG.PUBLISHER_PAGE_DELAY_MAX)
+    for key, attribute in (
+        ("paper_budget_seconds", "PUBLISHER_PAPER_BUDGET_SECONDS"),
+        ("prewarm_budget_seconds", "PUBLISHER_PREWARM_BUDGET_SECONDS"),
+        ("navigation_timeout_seconds", "PUBLISHER_NAVIGATION_TIMEOUT_SECONDS"),
+    ):
+        setattr(CFG, attribute, max(1, int(ps.get(key, getattr(CFG, attribute)))))
     CFG.PUBLISHER_MAX_CONSECUTIVE_FAILURES = ps.get("max_consecutive_failures", CFG.PUBLISHER_MAX_CONSECUTIVE_FAILURES)
     CFG.PUBLISHER_CHALLENGE_MAX_RELOADS = ps.get("challenge_max_reloads", CFG.PUBLISHER_CHALLENGE_MAX_RELOADS)
     CFG.PUBLISHER_CHALLENGE_RELOAD_WAIT_MS = ps.get("challenge_reload_wait_ms", CFG.PUBLISHER_CHALLENGE_RELOAD_WAIT_MS)
@@ -713,6 +723,9 @@ def _apply_settings(settings):
         "fallback_proxy_url", CFG.PUBLISHER_FALLBACK_PROXY_URL,
     )
     CFG.PUBLISHER_FALLBACK_PROXY_URL = str(fallback_proxy_url or "").strip()
+    CFG.PHASE_C_POOL = ps.get("phase_c_pool", {"enabled": False})
+    if not isinstance(CFG.PHASE_C_POOL, dict):
+        raise ValueError("source_access.phase_c_pool must be a mapping")
     browser_cfg = ps.get("browser", {})
     if not isinstance(browser_cfg, dict):
         raise ValueError("source_access.browser must be a mapping")

@@ -64,6 +64,63 @@ class TestIsPdfBytes:
         assert not BasePublisherScraper._is_pdf_bytes(b"%PDF")
 
 
+def test_html_response_is_cached_for_error_snapshot(tmp_path):
+    """A non-PDF HTML response remains available for E2 diagnostics."""
+    scraper = _make_scraper(BasePublisherScraper, tmp_path)
+
+    scraper._cache_html_response(
+        b"<!doctype html><html><body>blocked</body></html>",
+        "text/html; charset=utf-8",
+    )
+
+    assert "blocked" in scraper.html
+
+
+def test_http_html_response_is_cached_for_e2_snapshot(tmp_path, monkeypatch):
+    """The requests transport keeps an HTML error body for E2 snapshots."""
+    scraper = _make_scraper(BasePublisherScraper, tmp_path)
+    scraper.context = MagicMock()
+    scraper.page = _mock_page()
+
+    class FakeResponse:
+        """Minimal HTTP response containing a blocked HTML page."""
+
+        content = b"<html><body>request blocked</body></html>"
+        headers = {"Content-Type": "text/html; charset=utf-8"}
+        status_code = 403
+        url = "https://publisher.test/paper.pdf"
+
+        def raise_for_status(self):
+            raise RuntimeError("403 blocked")
+
+    class FakeSession:
+        """Minimal requests session used by the direct transport."""
+
+        trust_env = False
+
+        def __init__(self):
+            self.cookies = MagicMock()
+            self.headers = {}
+
+        def get(self, *_args, **_kwargs):
+            return FakeResponse()
+
+    monkeypatch.setattr(
+        "sources.publisher.py_requests.Session", FakeSession,
+    )
+    monkeypatch.setattr(
+        scraper, "_context_request_get", lambda *_args, **_kwargs: None,
+    )
+    monkeypatch.setattr(
+        scraper, "_browser_nav_download", lambda *_args, **_kwargs: None,
+    )
+
+    with pytest.raises(RuntimeError, match="未返回有效 PDF"):
+        scraper.download_pdf("https://publisher.test/paper.pdf")
+
+    assert "request blocked" in scraper.html
+
+
 class TestDownloadPdfTiering:
     def test_tier1_success_short_circuits(self, tmp_path, monkeypatch):
         scraper = _make_scraper(BasePublisherScraper, tmp_path)

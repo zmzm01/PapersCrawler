@@ -171,6 +171,18 @@ pipeline:
 # Source access 参数（访问出版商及其他论文来源站点的策略）
 # ---------------------------------------------------------------------------
 source_access:
+  # Public APS abstracts only; Optica keeps its existing explicit route.
+  phase_c_pool:
+    enabled: false
+    publishers: [aps]
+    node_file: /etc/mihomo/providers/MESL.yaml
+    mihomo: /usr/local/bin/mihomo
+    port: 17890
+    controller_port: 19090
+    max_nodes_per_paper: 2
+    node_budget_seconds: 80
+    network_cooldown_seconds: 900
+    challenge_cooldown_seconds: 86400
   # Phase C/E2 的浏览器后端。主后端启动或单篇任务失败时可回退一次。
   browser:
     primary: camoufox
@@ -180,6 +192,11 @@ source_access:
   # 同来源内页面间随机延迟范围 (秒)
   page_delay_min: 3
   page_delay_max: 5
+  # 单篇访问预算含导航、重试和冷却；不强制中断浏览器启动/清理
+  paper_budget_seconds: 180
+  # 辅助预热总预算和单次导航上限（秒）
+  prewarm_budget_seconds: 30
+  navigation_timeout_seconds: 30
 
   # 已有有效 CrossRef 摘要时跳过出版商页面抓取
   skip_if_crossref_abstract: true

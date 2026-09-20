@@ -539,6 +539,7 @@ class DatabaseClient:
 
         for col_def in [
             "fallback_kind TEXT", "proxy_route TEXT", "retry_index INTEGER",
+            "node_id TEXT", "switch_reason TEXT",
         ]:
             self._add_column_if_missing(
                 col_def, table_name="browser_backend_events",
@@ -1084,6 +1085,38 @@ class DatabaseClient:
             fulltext_locations = get_value("locations")
         if fulltext_locations:
             self.add_fulltext_locations(doi, fulltext_locations, "openalex")
+
+    def get_metadata_gaps(self, doi):
+        """Return missing fields after merging available metadata sources.
+
+        Parameters
+        ----------
+        doi : str
+            DOI of an existing paper.
+
+        Returns
+        -------
+        list of str
+            Missing title, authors, published date, or abstract fields.
+        """
+        row = self.conn.execute(
+            "SELECT title, authors_json, paperdate_crossref, abstract "
+            "FROM papers WHERE LOWER(doi) = LOWER(?)", (doi,),
+        ).fetchone()
+        if row is None:
+            raise DataBaseDOINotExists(f"DOI {doi} not found in DB")
+        try:
+            authors = json.loads(row["authors_json"] or "[]")
+        except (TypeError, ValueError):
+            authors = None
+        values = {
+            "title": row["title"],
+            "authors": authors if isinstance(authors, list) else None,
+            "published": row["paperdate_crossref"],
+            "abstract": row["abstract"],
+        }
+        return [key for key, value in values.items()
+                if not value or (isinstance(value, str) and not value.strip())]
 
     def update_openalex_status(self, doi, status, error, status_date):
         """Persist the independent OpenAlex fetch status for a paper."""
@@ -2312,18 +2345,19 @@ class DatabaseClient:
                                      backend, outcome, failure_kind=None,
                                      error=None, duration_ms=None,
                                      is_fallback=False, fallback_kind=None,
-                                     proxy_route=None, retry_index=None):
+                                     proxy_route=None, retry_index=None,
+                                     node_id=None, switch_reason=None):
         """Persist one browser backend attempt for reliability analysis."""
         self.conn.execute(
             """INSERT INTO browser_backend_events
                (attempted_at, phase, publisher, doi, operation, backend,
                 outcome, failure_kind, error, duration_ms, is_fallback,
-                fallback_kind, proxy_route, retry_index)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                fallback_kind, proxy_route, retry_index, node_id, switch_reason)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             (datetime.now(ZoneInfo("Asia/Shanghai")).isoformat(), phase,
              publisher, doi, operation, backend, outcome, failure_kind,
              (error or "")[:500], duration_ms, int(bool(is_fallback)),
-             fallback_kind, proxy_route, retry_index),
+             fallback_kind, proxy_route, retry_index, node_id, switch_reason),
         )
         self.conn.commit()
 
@@ -3058,6 +3092,8 @@ class DatabaseClient:
 
         error_columns = [
             ("B", "cr_metadata_fetched_error", "cr_metadata_fetched_date"),
+            ("B", "openalex_metadata_fetched_error",
+             "openalex_metadata_fetched_date"),
             ("C", "publisher_page_fetched_error", "publisher_page_fetched_date"),
             ("E", "relevance_screen_error", "relevance_screen_date"),
             ("E2", "mineru_parse_error", "mineru_parse_date"),
@@ -3065,19 +3101,28 @@ class DatabaseClient:
             ("F", "llm_summary_error", "llm_summary_date"),
         ]
         error_samples = []
+        failure_counts = {}
         for stage, error_column, date_column in error_columns:
+            status_column = error_column.removesuffix("_error") + "_status"
+            condition = f"{date_column} >= ? AND {status_column} = 'failed'"
+            count = self.conn.execute(
+                f"SELECT COUNT(*) FROM papers WHERE {condition}",
+                (started_text,),
+            ).fetchone()[0]
+            failure_counts[stage] = failure_counts.get(stage, 0) + count
             rows = self.conn.execute(
                 f"SELECT doi, {error_column} AS error FROM papers "
-                f"WHERE {date_column} >= ? AND {error_column} IS NOT NULL "
-                f"AND {error_column} != '' ORDER BY {date_column} LIMIT 20",
+                f"WHERE {condition} ORDER BY {date_column}, doi LIMIT 20",
                 (started_text,),
             ).fetchall()
             for row in rows:
                 error_samples.append({
                     "stage": stage,
+                    "source": status_column.removesuffix("_status"),
                     "doi": row["doi"],
-                    "message": row["error"],
+                    "message": row["error"] or "Failed without error details",
                 })
+        metrics["failure_counts"] = failure_counts
         metrics["error_samples"] = error_samples
         if isinstance(run_started_at, datetime):
             run_date = run_started_at.date()

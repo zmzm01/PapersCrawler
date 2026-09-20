@@ -234,3 +234,26 @@ def test_email_config_recipients_and_token_warning(tmp_path, monkeypatch, caplog
     monkeypatch.setattr(config.CFG, "MINERU_TOKEN", f"a.{payload}.c")
     config._check_mineru_token()
     assert "过期" in caplog.text
+
+
+def test_access_budget_config_reload_and_defaults(monkeypatch):
+    """Source budget settings are configurable and reset when removed."""
+    original_runtime = copy.deepcopy(vars(config.CFG))
+    try:
+        monkeypatch.setattr(config, "load_settings", lambda: {"source_access": {
+            "paper_budget_seconds": 75,
+            "prewarm_budget_seconds": 12,
+            "navigation_timeout_seconds": 8,
+        }})
+        config.reload_config()
+        assert config.CFG.PUBLISHER_PAPER_BUDGET_SECONDS == 75
+        assert config.CFG.PUBLISHER_PREWARM_BUDGET_SECONDS == 12
+        assert config.CFG.PUBLISHER_NAVIGATION_TIMEOUT_SECONDS == 8
+        monkeypatch.setattr(config, "load_settings", lambda: {})
+        config.reload_config()
+        assert config.CFG.PUBLISHER_PAPER_BUDGET_SECONDS == 180
+        assert config.CFG.PUBLISHER_PREWARM_BUDGET_SECONDS == 30
+        assert config.CFG.PUBLISHER_NAVIGATION_TIMEOUT_SECONDS == 30
+    finally:
+        vars(config.CFG).clear()
+        vars(config.CFG).update(original_runtime)

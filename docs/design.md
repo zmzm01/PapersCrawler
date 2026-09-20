@@ -200,7 +200,7 @@ CrossRef 请求失败或任一关键字段（标题、作者、日期、摘要�
 时，E2 不把这些候选中的文章页或 DOI 页冒充 PDF；若存在 Publisher Scraper，先访问页面并
 解析页面提供的下载链接，再只把明确的 PDF 候选交给下载器。这样可处理 Nature
 Article in Press 使用的 `_reference.pdf` 等非标准文件名。Phase C 摘要代理与 Phase E2 PDF
-路由隔离：E2 启动无代理浏览器，HTTP Session 设置 `trust_env=False`，强制使用机构网络出口；
+路由隔离：E2 不使用 Phase C 节点池，HTTP Session 设置 `trust_env=False`；默认使用机构网络，Optica 的浏览器及 HTTP 下载显式使用其来源代理；
 多个已确认候选地址按来源优先级依次尝试。
 
 浏览器运行时固定为 Python 3.12 项目环境中的 Camoufox 0.5.6、Cloakbrowser 0.5.10
@@ -219,9 +219,25 @@ Article in Press 使用的 `_reference.pdf` 等非标准文件名。Phase C 摘�
 
 ### 4. 全文下载配额
 
+E2 将本地有效 PDF 与联网下载按来源分组处理，本地解析不依赖浏览器、不消耗下载配额或下载等待。确认 not_yet_published 后终止该篇本轮候选与浏览器回退，保持 skipped 状态及审计；阶段汇总区分 success、failed、skipped 与 deferred（配额暂缓）。下载间隔仅在下一篇需要联网下载时等待，不在组末尾空等。
+
 E2 使用 `fulltext_download_events` 通过事务占位，按 Asia/Shanghai 自然日限制总尝试数和单 Publisher 尝试数。同一 DOI 当天最多进行一次实际下载，失败也计入配额；重定向后才确认的 Accepted Paper 记为 `skipped/not_yet_published`，不计入配额。
 
 ### 5. 错误隔离与重试
+
+MinerU 上传后在输出目录原子保存 `.mineru-task.json`（`batch_id`、`sha256`、`filename`），
+轮询或结果下载暂时失败后续查原任务；只有任务明确不存在/终止失败或输入改变时重新提交，
+完成后移除记录。无数据库迁移；旧日志中的任务 ID 不自动导入，记录损坏时停止该篇。
+
+页面访问默认单篇共享 180 秒预算，辅助预热 30 秒、单次导航上限 30 秒；配置属于
+`source_access`。Phase C 的重试、回退与冷却共享截止时间；浏览器启动和清理不作强制中断。
+第三轮冷却无法装入剩余预算时跳过该轮，保留后续回退机会；不重新分配单篇总预算。回退预热只有在剩余时间大于预热预算加 45 秒时执行。页面获取按尝试清除 HTML，失败时仅采集已离开原页面或 URL 与本次目标一致的页面；导航未推进时重试原目标，不重试上一篇 URL。
+预算耗尽后仍保留已识别 Bot 的冷却/隔离状态和来源连续失败中止策略。
+
+运行指标新增 `failure_counts`（阶段到失败来源记录数）和 `error_samples[].source`。
+只统计本次写入且仍为 failed 的来源/阶段记录，数量不受示例截断影响；B 包含 CrossRef 与
+OpenAlex 的独立失败。OpenAlex 补全结果单独报告，不覆盖 CrossRef 原始状态，故已补全论文
+仍可能对应 source-level partial。成功或 skipped 的说明不会再触发 partial。
 
 - Phase 级异常由 runner 收集并继续后续阶段。
 - 单篇异常写入对应 error 字段，不影响同阶段其他论文。所有持久化异常使用
@@ -353,6 +369,12 @@ Phase H 从 `data/email.yaml` 读取收件人，失败时回退 `.env` 的 `SMTP
 
 ### 独立 Astro 报告站点
 
+报告 Markdown/HTML 的开头决策清单中，C 类“邻近观察”只列标题和原文链接，不重复展开判断理由；逐篇论文块仍保留相关性等级、判断理由和原文摘要。
+
+本轮公开阅读体验补充：报告详情页提供轻量阅读进度条；搜索与 A/B/C 过滤会同步更新分类计数、
+隐藏无结果的分类入口和移动目录数量，并在没有匹配结果时给出清除筛选提示。归档卡片将 A/B/C
+数量同时显示为类别和中文语义标签。静态站点还提供跳过导航链接，保持键盘浏览路径清晰。
+
 `report-site/` 是 PapersCrawler 自己拥有的静态报告站点，不依赖 `../MySite`。它只消费
 公开报告 JSON，构建时生成报告归档、论文目录、A/B/C 等级、标签、链接和结构化解读。
 生成数据位于 gitignored 的 `report-site/src/data/reports/`，公开 Markdown 下载文件位于 gitignored 的 `report-site/public/downloads/`，均不会进入 Git 历史。公开站点只读取
@@ -411,6 +433,8 @@ SQLite 数据库、报告输出和其他运行时文件由 `.gitignore` 排除�
 读取失败同样记录配置路径和 traceback。ntfy 汇总按运行的完整日期范围读取日志，因此跨午夜
 运行不会漏报第二天的事件。
 
+最终失败项以本次 `failure_counts` 为准，按阶段与来源状态计数（同篇 CrossRef/OpenAlex 可各算一项）；`error_samples` 只提供示例。阶段异常与运行期诊断日志分别展示，禁止相加。重试与快照保存成功使用 INFO，最终单篇失败保留 WARNING/ERROR。
+
 ## 测试和迁移
 
 - T1/T2：`pytest tests/ -v`，完全离线。
@@ -427,3 +451,15 @@ SQLite 数据库、报告输出和其他运行时文件由 `.gitignore` 排除�
 - [`docs/usage.md`](usage.md)：完整使用手册。
 - [`docs/tasks.md`](tasks.md)：近期任务与当前上下文。
 - [`docs/archive/`](archive/)：历史设计、使用手册和完整任务流水账。
+
+## Phase C 节点池
+
+`source_access.phase_c_pool` 是独立于来源专属代理的可选 Phase C 路由，首版只支持 APS。每次来源处理读取 MESL 本地快照（SS URI/Base64 或 Mihomo YAML），以去除显示名称后的完整连接参数 SHA-256 前 20 位作为稳定节点标识。连接参数变化创建新标识；不以节点名称或中转域名宣称独立出口。
+
+`ProxyPool` 持有私有 Mihomo 子进程、认证控制 API、单一 select 组和运行锁。不开启 TUN，入口只监听 loopback，剔除子进程代理环境变量，不修改系统服务。运行目录 `data/phase_c_pool` 权限 0700，配置与原子写入的 `state.json` 权限 0600。配置检查和启动输出不回显节点凭据。来源文件缺失、配置拒绝、端口占用、锁冲突、控制器失效或全部节点冷却均作为基础设施故障处理；当前来源停止、其他来源继续，阶段最后报告异常，待处理论文保持原状态。
+
+健康状态分为全局节点网络冷却和出版社×节点挑战冷却，默认分别 15 分钟和 24 小时；记录最近成功、耗时、连续失败及 preferred 节点。选取顺序为可用的最近成功节点，然后稳定 ID 排序；解析错误不惩罚节点，HTTP 429 停止来源并持久化 Retry-After（缺失/无效默认 1 小时）。不进行全池出版社探测或按请求轮换。
+
+`PoolBrowser` 复用成功浏览器；切换节点前关闭旧浏览器和专用 Mihomo 的旧连接。profile 按来源/节点/后端隔离并保留，不沿用普通 scraper 关闭时删除 profile 的行为。每篇最多 2 个节点，各最多 80 秒，并受全局单篇预算约束；启动后端回退也计入预算，池路径替代旧的普通重试/固定代理回退组合。每 2 秒观察当前页面，以 HTTP 200、目标 DOI 与非空摘要判就绪，不执行固定 45 秒等待。导航停留在旧页时不读取旧 HTML。成功写回、Accepted Paper 和非研究论文处置沿用 Phase C 规则，最终论文失败只记一次；节点挑战冷却不等于论文 Bot 冷却。
+
+`browser_backend_events` 兼容迁移增加可空 `node_id TEXT`、`switch_reason TEXT`，`proxy_route=phase_c_pool`，节点回退为 `fallback_kind=pool_node`。诊断 CLI 使用独立运行目录，记录脱敏 JSON，不连接论文数据库、不发通知。E2 不读取池配置：Optica 继续使用显式来源代理，其他来源保持机构访问。

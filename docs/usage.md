@@ -98,8 +98,7 @@ Phase B 对 CrossRef 请求失败，或标题、作者、日期、摘要任一�
 并发、8 requests/s，429/5xx 自动退避。可在 `configs/settings.yaml` 调整 `openalex.enabled`、
 `max_concurrency`、`requests_per_second`、`timeout_seconds`、`max_attempts` 和
 `backoff_max_seconds`；可选的 `OPENALEX_API_KEY` 放在 `.env`。CrossRef/OpenAlex 任何一个
-已有有效摘要时，Phase C 均会跳过 Publisher 页面；E2 的 PDF 下载始终使用校园网直连，不
-继承摘要阶段代理或系统代理。
+已有有效摘要时，Phase C 均会跳过 Publisher 页面；E2 不继承摘要节点池或系统代理，默认使用校园网；Optica 的页面和 PDF 使用其显式来源代理。
 CrossRef 的空字段不会覆盖 RSS 已有值；OpenAlex 同样只填补仍为空的字段。
 
 ### Cron
@@ -140,6 +139,18 @@ PAPERSCRAWLER_LOG_DIR=/tmp/paperscrawler-logs .venv/bin/python tools/run_pipelin
 据此展示可区分的类别。未知异常会保留 traceback；请勿把 API Key、Token 或完整鉴权请求复制到
 配置或自定义异常消息中。
 
+运行结尾输出 `Pipeline status reasons`、每阶段失败数及带 DOI/来源的示例。
+`failure_counts` 统计本次运行写入且状态为 `failed` 的来源/阶段记录，不受每来源最多
+20 条 `error_samples` 的展示上限影响；`skipped` 的业务原因、成功后的旧错误文本不算失败。
+同一 DOI 在 CrossRef 和 OpenAlex 都失败时计两条 B 来源失败，不能将其当作论文去重数。
+OpenAlex 失败也纳入 B 阶段统计。阶段函数正常返回只表示该阶段执行完成，单篇失败仍可使运行
+为 `partial`；阶段异常原因另列。
+
+Phase B 日志分别汇总 OpenAlex 回退后的 `complete`、`incomplete`、`not found` 和 `failed`。
+完整性按合并后的标题、作者、CrossRef/OpenAlex 出版日期、摘要判断，并列出缺失字段。
+回退成功不会改写 CrossRef 自身的失败状态，因此运行仍可能是 `partial`，但日志能说明
+元数据是否已补齐；关闭 OpenAlex 时会明确记录回退不可用。
+
 默认输出包括级别总数、产生问题最多的模块、重复消息和最近明细；终端会自动使用
 颜色突出错误，重定向或 `--json` 时不会混入颜色控制符。
 
@@ -162,7 +173,9 @@ ntfy:
 ```
 
 每次非 dry-run 运行最多发送一条通知，正文面向 ntfy Web App 使用紧凑的 Markdown 布局，依次展示运行概览、阶段执行、E 初筛/E3 正文终审的状态与 A/B/C/D 分类统计、F 总结状态，以及问题和连续失败提醒。消息标题由 `ntfy.title` 展示，正文不重复标题；正文第一行成功以 `✅` 开头，有问题以 `⚠️` 开头。问题会按
-`C 抓取失败`、`E2 PDF/MinerU失败`、`LLM失败`、`通知失败`、`其他问题` 等类别合并计数，脱敏后的错误示例统一放在 Markdown fenced code block（三个反引号）中，不使用裸文本展示。连续失败提醒只针对下载审计表中同一个 DOI 的 E2 PDF/MinerU 失败：连续 2 天提示关注，连续 3 天标记“需人工干预”；不同 DOI 不会合并计算。通知正文仅使用加粗分区标签、列表、引用块、行内代码和代码块，不使用标题、多级标题、表格或 `<details>` 等扩展语法。通知不发送原始长错误堆栈；详细信息仍查看 `.venv/bin/python tools/log_report.py` 和 `data/raw/page/error/`。通知失败不会改变流水线结果。
+阶段和来源状态统计最终失败项；诊断日志按 `C 抓取相关日志`、`E2 PDF/MinerU相关日志` 等类别独立计数，脱敏后的错误示例统一放在 Markdown fenced code block（三个反引号）中，不使用裸文本展示。连续失败提醒只针对下载审计表中同一个 DOI 的 E2 PDF/MinerU 失败：连续 2 天提示关注，连续 3 天标记“需人工干预”；不同 DOI 不会合并计算。通知正文仅使用加粗分区标签、列表、引用块、行内代码和代码块，不使用标题、多级标题、表格或 `<details>` 等扩展语法。通知不发送原始长错误堆栈；详细信息仍查看 `.venv/bin/python tools/log_report.py` 和 `data/raw/page/error/`。通知失败不会改变流水线结果。
+
+ntfy 分别显示最终失败项、阶段异常与诊断日志。失败项不是论文去重数，同篇在不同来源或阶段可计多项；错误样本受采样上限限制，不作为完整计数。重试、回退成功和快照保存不会增加最终失败数。INFO 保留重试与快照路径，log_report.py 仍统计原始 WARNING/ERROR 条数。
 
 ## WebUI
 
@@ -314,7 +327,34 @@ source_access:
 审计中的 `fallback_kind=proxy` 表示原后端使用备用代理，不能据此计为 Cloakbrowser 成功；
 `launch_backend` 才表示主后端启动失败后的后端切换，`task_backend` 表示单篇任务失败后的切换。
 
+### 页面访问等待预算
+
+`configs/settings.yaml` 的 `source_access` 支持以下秒数设置（最小值 1）：
+
+| 设置 | 默认值 | 作用 |
+|---|---:|---|
+| `paper_budget_seconds` | 180 | Phase C 单篇所有页面重试、代理/后端回退及重试冷却共享预算；独立 `fetch_page` 调用也有此预算 |
+| `prewarm_budget_seconds` | 30 | 出版社预热和 PDF 下载前的辅助文章页预热总预算 |
+| `navigation_timeout_seconds` | 30 | 单次 goto/reload 上限，同时裁剪到剩余预算 |
+
+当剩余预算不足以完成第三轮重试冷却时，跳过该轮并让已配置的代理/后端回退使用剩余预算；预算真正耗尽才停止，不缩短正常来源间隔。回退时间紧张时省略辅助预热。每次页面获取清空旧 HTML；导航仍停留在上一篇 URL 时，不保存该旧页为本篇快照，也不使用它判断反爬。
+已识别 Bot 拦截仍保留原有 72 小时冷却与次数隔离；来源连续失败达到配置阈值仍中止该来源。
+PDF 辅助预热超时后仍尝试 PDF URL。预算约束显式导航、HTTP 请求、等待和重试调度；
+浏览器进程启动/清理不作强制中断，底层网络超时也不是进程级硬截止。
+
 ### PDF 下载失败或需要手动导入
+
+MinerU 上传成功后会在论文输出目录保存 `.mineru-task.json`，仅包含 `batch_id`、
+PDF SHA-256 和文件名，不保存 Token 或签名下载链接。轮询超时、网络故障或 ZIP 下载失败后，
+下次 E2 运行会先续查原任务；权限/鉴权错误不会触发重新上传。只有远端明确返回任务失败、
+任务不存在（`-60012`），或 PDF 内容/文件名改变时才提交新任务。完整结果下载成功后删除续查记录。
+此能力适用于修复后成功上传并写入记录的任务，不自动从历史日志导入任务 ID。
+
+续查记录损坏或不可读时会报错并停止该篇，避免静默创建重复任务。先备份该文件，
+核对记录中的任务 ID；只有确认放弃旧任务时才移走记录并重跑 E2。
+同一论文输出目录应由一个流水线进程使用，避免并发提交相同论文。
+
+E2 汇总中的 skipped 表示确认尚未发布 PDF，deferred 表示受下载配额限制暂缓。未发布 PDF 不再打印 MinerU failed 或重复切换浏览器；PDF 下载失败和 MinerU 解析失败分别标识。有效本地 paper.pdf 直接提交解析，无需出版社浏览器或下载间隔等待。
 
 ```bash
 .venv/bin/python tools/import_local_pdf.py --doi <DOI> --pdf /path/to/paper.pdf
@@ -664,6 +704,7 @@ recipients:
 | `dedup_doi_case.py` | 清理历史 DOI 大小写重复 |
 | `export_public_reports.py` | 导出静态站点 JSON |
 | `rebuild_historical_reports.py` | 跨 `legacy/auto` 按 `created_date` 批量重建历史周报及 sidecar |
+| `phase_c_pool.py` | 校验本地节点、查看节点健康状态、有限诊断 APS 页面（不写论文状态） |
 | `deploy_report_site.py` | 构建并可选上传公开 Cloudflare Pages 报告站点 |
 
 根目录的 `run_daily.sh` 和 `run_weekly.sh` 是 cron 包装脚本，内部调用
@@ -740,6 +781,13 @@ recipients:
 项目同级 `MySite/.generated/reports`。
 
 ### 公开 Astro 报告站点
+
+报告开头的 C 类清单只列论文标题和原文链接，以避免重复占用篇幅；打开对应论文的正文条目后，
+仍可查看完整的相关性判断、判定依据和原文摘要。
+
+报告详情页顶部会显示阅读进度。使用搜索或 A/B/C 分类过滤后，分类标题计数、分类入口和移动端
+目录数量会同步变化；没有匹配论文时会显示可清除筛选的提示。归档页的 A/B/C 数量同时显示类别
+和中文语义标签，键盘用户可以通过页面顶部的“跳到主要内容”进入正文。
 
 新站点源码位于 `report-site/`，不依赖 `../MySite`。它使用 Node.js/npm，当前服务器通过
 `$HOME/.nvm` 管理 Node；非交互 shell 需要显式加载 nvm：
@@ -991,3 +1039,43 @@ journalctl --user -u paperscrawler-web.service -n 100 --no-pager
 - [`docs/design.md`](design.md)
 - [`docs/tasks.md`](tasks.md)
 - [`docs/archive/`](archive/)
+
+## Phase C 节点池
+
+本地节点由独立 Mihomo 子进程转换为 APS 公开摘要代理；不修改日常 Mihomo 服务或选择组，不接管系统流量。Optica 摘要和 PDF 保留 `source_access.routes.optica`，其他 PDF 使用机构网络。普通节点测速与出版社可达性不同，多个节点也可能共用公网出口。
+
+在 `configs/settings.yaml` 的 `source_access.phase_c_pool` 配置：
+
+| 配置项 | 默认值 | 含义 |
+|---|---|---|
+| `enabled` | `false` | 开启 APS 池；关闭即恢复原 Phase C 策略 |
+| `publishers` | `[aps]` | 首版仅支持 APS |
+| `node_file` | `/etc/mihomo/providers/MESL.yaml` | 本地 SS 链接/Base64 或 Mihomo YAML 文件 |
+| `mihomo` | `/usr/local/bin/mihomo` | 复用已安装的 Mihomo 二进制 |
+| `port` / `controller_port` | `17890` / `19090` | 独立本地代理和认证控制端口；占用则报错 |
+| `max_nodes_per_paper` | `2` | 每篇节点次数上限，可设 1，不能超过 2 |
+| `node_budget_seconds` | `80` | 单节点预算上限，含浏览器启动；不能超过 80 秒 |
+| `network_cooldown_seconds` | `900` | 网络失败后的全局节点冷却 |
+| `challenge_cooldown_seconds` | `86400` | 持续挑战后的来源×节点冷却 |
+
+启用后原有 Phase C 入口自动管理子进程，不需新增系统服务；运行用户需要读取节点文件、执行 Mihomo，并在无桌面环境使用 Xvfb。节点文件每次运行读取一次，更新仍沿用现有订阅维护方式，不自动拉取机场订阅。导入时排除无效或依赖其他代理组的链式节点，输出数量；全部无效则停止。池配置中的未知选项、非法端口/预算会报错。
+
+```bash
+# 本地导入和 Mihomo 配置校验，不启动浏览器、不访问出版社
+.venv/bin/python tools/phase_c_pool.py check
+
+# 查看生产池的脱敏健康状态；尚未运行时输出 {}
+.venv/bin/python tools/phase_c_pool.py status
+
+# 最多三个节点尝试第一篇；找到成功节点后复用它验证后两篇
+xvfb-run -a .venv/bin/python tools/phase_c_pool.py diagnose --max-nodes 3 \
+  --doi 10.1103/w3dc-58pw --doi 10.1103/337l-9z1x --doi 10.1103/kyp3-yvn8
+```
+
+`diagnose` 可在池未启用时运行，接受 1–3 个 APS DOI；使用独立诊断健康状态和 profile，不写论文数据库、不发送 ntfy，不自动解除生产冷却。结果在 `data/phase_c_pool/diagnostics/run-*/results.json`，包含节点标识、HTTP 状态、摘要长度、耗时及失败分类；本地诊断可能产生正常 HTML 错误快照。诊断目录与生产池使用相同监听端口，因此不能同时运行；这会明确报端口冲突，不会修改正在运行的实例。
+
+生产状态在 `data/phase_c_pool/state.json`，会话在 `profiles/<publisher>/<node_id>/<backend>`。优先复用上次成功节点，失败才有限切换。HTTP 429 尊重 Retry-After，缺失则暂停一小时。节点池不可用时保留待处理论文、报告阶段异常；实际尝试后失败的论文继续遵守既有 Bot 冷却与隔离规则。`--retry-bot-blocks` 只重置论文重试资格，不清除节点冷却。
+
+浏览器审计新增 `node_id`、`switch_reason`；通知中的最终失败项仍按论文计数。节点配置、密码与控制 API 密钥不输出到诊断和通知，私有运行目录不纳入 Git。关闭池开关即可回退，不自动清理保存的 profile；需要清理时先停止 Phase C/诊断并备份对应运行目录。
+
+2026-09-20 本机 APS 试点已验证 MESL 的首个候选节点连续访问三篇此前失败论文；模板默认仍关闭。生产启用不会自动重置既有论文冷却。

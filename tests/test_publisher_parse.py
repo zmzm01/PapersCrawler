@@ -92,6 +92,89 @@ def test_aps_scraper_meta_parsing():
         assert "abstract" in paper.abstract.lower()
 
 
+@pytest.mark.parametrize(
+    "scraper_class",
+    [APSScraper, CambridgeScraper, AIPScraper, IOPScraper, OpticaScraper],
+)
+def test_meta_based_scrapers_extract_pdf_url(scraper_class):
+    """All metadata-based Publisher scrapers retain a page PDF URL."""
+    import tempfile
+
+    html = """
+    <html><head>
+    <meta name="citation_pdf_url" content="https://publisher.test/paper.pdf"/>
+    </head><body></body></html>
+    """
+    with tempfile.TemporaryDirectory() as tmpdir:
+        html_path = os.path.join(tmpdir, "publisher.html")
+        with open(html_path, "w") as output:
+            output.write(html)
+
+        scraper = scraper_class(tmpdir)
+        scraper.fetch_page(html_path=html_path)
+        paper = scraper.parse_page()
+
+    assert paper.pdf_url == "https://publisher.test/paper.pdf"
+
+
+def test_nature_scraper_extracts_article_in_press_reference_pdf():
+    """Nature Article in Press pages expose the ``_reference.pdf`` endpoint."""
+    import tempfile
+
+    html = """
+    <html><head>
+    <meta name="dc.type" content="OriginalPaper"/>
+    <meta name="dc.Identifier" content="doi:10.1038/s41467-026-77754-z"/>
+    <link rel="canonical" href="https://www.nature.com/articles/s41467-026-77754-z"/>
+    <script type="application/ld+json">
+    {"mainEntity": {"headline": "Article in Press", "author": []}}
+    </script>
+    </head><body>
+    <a data-test="download-pdf"
+       href="/articles/s41467-026-77754-z_reference.pdf">Download PDF</a>
+    </body></html>
+    """
+    with tempfile.TemporaryDirectory() as tmpdir:
+        html_path = os.path.join(tmpdir, "nature-article-in-press.html")
+        with open(html_path, "w") as output:
+            output.write(html)
+
+        scraper = NatureScraper(tmpdir)
+        scraper.fetch_page(html_path=html_path)
+        paper = scraper.parse_page()
+
+    assert paper.pdf_url == (
+        "https://www.nature.com/articles/"
+        "s41467-026-77754-z_reference.pdf"
+    )
+
+
+def test_science_scraper_extracts_download_link():
+    """Science page links with ``download=true`` are treated as PDF URLs."""
+    import tempfile
+
+    html = """
+    <html><head>
+    <meta name="dc.Type" content="research-article"/>
+    <meta name="dc.Identifier" scheme="doi" content="10.1126/science.test"/>
+    </head><body>
+    <a href="/doi/pdf/10.1126/science.test?download=true">PDF</a>
+    </body></html>
+    """
+    with tempfile.TemporaryDirectory() as tmpdir:
+        html_path = os.path.join(tmpdir, "science.html")
+        with open(html_path, "w") as output:
+            output.write(html)
+
+        scraper = ScienceScraper(tmpdir)
+        scraper.fetch_page(html_path=html_path)
+        paper = scraper.parse_page()
+
+    assert paper.pdf_url == (
+        "https://www.science.org/doi/pdf/10.1126/science.test?download=true"
+    )
+
+
 def test_aps_scraper_keeps_nested_abstract_text():
     """APS inline emphasis and rendered formula descendants are not dropped."""
     import tempfile

@@ -17,7 +17,9 @@ from pipeline.base import (
     create_scraper,
     record_browser_event,
 )
-from sources.publisher import NonResearchPageError, AcceptedPaperError, PageParseError
+from sources.publisher import (
+    NonResearchPageError, AcceptedPaperError, PageParseError, AccessBudgetExceeded,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -175,6 +177,10 @@ def phase_c_publisher(db, publishers):
         return
 
     logger.info("Phase C: checking pending papers per publisher")
+    pool_config = getattr(CFG, "PHASE_C_POOL", {})
+    if pool_config.get("enabled"):
+        from sources.proxy_pool import pool_settings
+        pool_config = pool_settings(pool_config)
 
     # 构建已启用/禁用 publisher 集合
     all_publisher_keys = {j["publisher"] for j in publishers}
@@ -182,6 +188,7 @@ def phase_c_publisher(db, publishers):
         j["publisher"] for j in publishers if j.get("enabled", True)
     }
 
+    pool_errors = []
     processed_count = 0
     phase_limit = CFG.MAX_PAPERS_PER_PHASE
 
@@ -275,6 +282,20 @@ def phase_c_publisher(db, publishers):
 
         processed_count += len(papers)
         logger.info(f"Processing publisher: {publisher_key} ({len(papers)} papers)")
+
+        if (pool_config.get("enabled")
+                and publisher_key in pool_config.get("publishers", ["aps"])):
+            from pipeline.pool_access import run_pool_publisher
+            from sources.proxy_pool import PoolUnavailable, pool_settings
+
+            try:
+                run_pool_publisher(
+                    db, publisher_key, papers, pool_settings(pool_config))
+            except PoolUnavailable as error:
+                logger.warning(
+                    "Phase C pool unavailable for %s: %s", publisher_key, error)
+                pool_errors.append(publisher_key)
+            continue
 
         scraper = None
         try:
@@ -406,8 +427,30 @@ def phase_c_publisher(db, publishers):
                     if paper_skipped:
                         continue
 
+                paper_deadline = (
+                    time.monotonic() + CFG.PUBLISHER_PAPER_BUDGET_SECONDS
+                )
+                attempts_made = 0
                 for attempt, is_proxy_fallback, backend_override in retry_plan:
+                    if time.monotonic() >= paper_deadline:
+                        last_error = AccessBudgetExceeded(
+                            "Publisher page access budget exhausted"
+                        )
+                        break
                     is_fallback = is_proxy_fallback or bool(backend_override)
+                    if (
+                        not is_fallback and attempt == 2
+                        and len(normal_retry_attempts) > 1
+                    ):
+                        cooloff = random.uniform(120, 180)
+                        if time.monotonic() + cooloff >= paper_deadline:
+                            logger.info(
+                                "Skipping normal retry cooldown; preserving remaining "
+                                "budget for configured fallback [%s]", paperDOI,
+                            )
+                            continue
+                        time.sleep(cooloff)
+                    attempts_made += 1
                     fallback_kind = None
                     if backend_override and is_proxy_fallback:
                         fallback_kind = "task_backend_proxy"
@@ -461,23 +504,24 @@ def phase_c_publisher(db, publishers):
                                 )
                             attempt_scraper = fallback_scraper
                             last_scraper = attempt_scraper
-                            try:
-                                attempt_scraper.prewarm()
-                            except Exception:
-                                logger.warning(
-                                    "Fallback prewarm raised for %s, "
-                                    "continuing anyway",
-                                    publisher_key,
-                                )
+                            attempt_scraper._paper_deadline = paper_deadline
+                            if paper_deadline - time.monotonic() > (
+                                CFG.PUBLISHER_PREWARM_BUDGET_SECONDS + 45
+                            ):
+                                try:
+                                    attempt_scraper.prewarm()
+                                except Exception:
+                                    logger.warning(
+                                        "Fallback prewarm raised for %s, continuing anyway",
+                                        publisher_key,
+                                    )
                             timeout = 45000
                         else:
                             last_scraper = attempt_scraper
                             if attempt == 0:
                                 timeout = 5000
-                                cooloff = 0
                             elif attempt == 1:
                                 timeout = 15000
-                                cooloff = 0
                             else:
                                 timeout = 45000
                                 # First-in-group: no prior failure, skip cooldown
@@ -486,13 +530,11 @@ def phase_c_publisher(db, publishers):
                                         f"Extended timeout 45s (first-in-group) "
                                         f"[{paperDOI}]"
                                     )
-                                else:
-                                    cooloff = random.uniform(120, 180)
-                                    logger.debug(
-                                        f"Cooling {cooloff:.0f}s before retry 3 "
-                                        f"[{paperDOI}]"
-                                    )
-                                    time.sleep(cooloff)
+                        if time.monotonic() >= paper_deadline:
+                            raise AccessBudgetExceeded(
+                                "Publisher page access budget exhausted"
+                            )
+                        attempt_scraper._paper_deadline = paper_deadline
                         attempt_scraper.fetch_page(page_url, timeout=timeout)
 
                         # Always try parsing first — CF/bot markers in HTML
@@ -520,14 +562,14 @@ def phase_c_publisher(db, publishers):
                             else:
                                 attempt_label = f"{attempt + 1}/{len(normal_retry_attempts)}"
                             if bot_blocked:
-                                logger.warning(
+                                logger.info(
                                     f"Bot detection page (attempt {attempt_label})"
                                     f" [{paperDOI}]"
                                     + (f" | page title: {page_title_snippet}"
                                        if page_title_snippet else "")
                                 )
                             else:
-                                logger.warning(
+                                logger.info(
                                     f"Empty parse result (attempt {attempt_label})"
                                     f" [{paperDOI}]"
                                 )
@@ -616,6 +658,13 @@ def phase_c_publisher(db, publishers):
                             proxy_route=proxy_route,
                             retry_index=attempt,
                         )
+                        if isinstance(e, AccessBudgetExceeded):
+                            html = getattr(attempt_scraper, "html", "")
+                            if html:
+                                bot_block_detected = bot_block_detected or _has_bot_markers(
+                                    html, page_title=_extract_page_title(html),
+                                )
+                            break
                         # If parse_page() raised an error and the HTML contains
                         # bot-detection markers, treat it as a bot block and
                         # retry with longer timeout instead of giving up early.
@@ -639,7 +688,7 @@ def phase_c_publisher(db, publishers):
                                     attempt_label = "1/1"
                                 else:
                                     attempt_label = f"{attempt + 1}/{len(normal_retry_attempts)}"
-                                logger.warning(
+                                logger.info(
                                     f"Bot block caused parse error (attempt {attempt_label})"
                                     f" [{paperDOI}]: {e}"
                                 )
@@ -664,7 +713,9 @@ def phase_c_publisher(db, publishers):
                         if is_fallback:
                             try:
                                 scraper = create_scraper(publisher_key)
-                                scraper.prewarm()
+                                if time.monotonic() < paper_deadline:
+                                    scraper._paper_deadline = paper_deadline
+                                    scraper.prewarm()
                             except Exception as exc:
                                 logger.warning(
                                     "Could not restore normal scraper for %s: %s",
@@ -677,7 +728,9 @@ def phase_c_publisher(db, publishers):
                                         browser_backend=fallback_backend,
                                     )
                                     scraper.is_fallback_backend = True
-                                    scraper.prewarm()
+                                    if time.monotonic() < paper_deadline:
+                                        scraper._paper_deadline = paper_deadline
+                                        scraper.prewarm()
                                     logger.info(
                                         "Retaining fallback backend for %s",
                                         publisher_key,
@@ -719,17 +772,18 @@ def phase_c_publisher(db, publishers):
                             f"{html_saved}"
                         )
                     else:
-                        failure_summary = (
-                            "normal retries and fallback proxy"
-                            if fallback_attempted else "3 attempts"
-                        )
+                        failure_summary = f"{attempts_made} attempt(s)"
                         logger.warning(
                             f"Phase C scrape failed after {failure_summary} "
                             f"[{paperDOI}]: {error_msg} | type={error_type}{html_saved}"
                         )
                     if page_title_snippet:
                         logger.debug(f"Phase C page title [{paperDOI}]: {page_title_snippet}")
-                    failure_kind = "bot_block" if bot_block_detected else None
+                    failure_kind = (
+                        "bot_block" if bot_block_detected else
+                        "access_budget" if isinstance(last_error, AccessBudgetExceeded)
+                        else None
+                    )
                     retry_after = None
                     if failure_kind == "bot_block":
                         cooldown_hours = max(
@@ -796,4 +850,6 @@ def phase_c_publisher(db, publishers):
         logger.info(f"Publisher {publisher_key} done, cooling 15s...")
         time.sleep(15)
 
+    if pool_errors:
+        raise RuntimeError("Phase C pool unavailable: " + ", ".join(pool_errors))
     logger.info("Phase C done")

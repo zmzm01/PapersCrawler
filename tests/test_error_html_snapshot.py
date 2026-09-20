@@ -14,10 +14,11 @@ from sources.publisher import BasePublisherScraper, PageParseError
 class _FailingPage:
     """在初次导航和重试导航时都失败的最小页面替身。"""
 
-    url = "chrome-error://chromewebdata/"
+    url = "about:blank"
 
     def goto(self, *_args, **_kwargs):
         """模拟浏览器导航失败。"""
+        self.url = "chrome-error://chromewebdata/"
         raise RuntimeError("navigation failed")
 
     def wait_for_timeout(self, *_args, **_kwargs):

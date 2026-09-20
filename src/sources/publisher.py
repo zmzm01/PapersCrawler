@@ -45,9 +45,10 @@ import json
 import time
 import logging
 import shutil
+from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
-from urllib.parse import urljoin
+from urllib.parse import quote, urljoin, urlsplit, urlunsplit
 
 import requests as py_requests
 from parsel import Selector
@@ -67,6 +68,10 @@ from config import RAW_PAGE_DIR, CFG
 # ──────────────────────────────────────────────────────────
 # 基础 Scraper 类：封装浏览器生命周期和通用操作
 # ──────────────────────────────────────────────────────────
+
+class AccessBudgetExceeded(TimeoutError):
+    """页面访问已耗尽共享时间预算。"""
+
 
 class BasePublisherScraper:
     """出版商爬虫基类。
@@ -156,18 +161,70 @@ class BasePublisherScraper:
         selected_backend = backend or getattr(
             CFG, "BROWSER_PRIMARY_BACKEND", "camoufox",
         )
+        self.explicit_proxy = proxy
+        launch_options = getattr(self, "browser_launch_options", None)
+        extra_options = {"launch_options": launch_options} if launch_options else {}
         self.browser_session = launch_browser_backend(
             selected_backend,
             user_data_dir=str(self.user_data_dir),
             headless=False,
             proxy=proxy,
             humanize=True,
+            **extra_options,
         )
         self.browser_backend = self.browser_session.backend
         self.context = self.browser_session.context
         self.page = self.context.new_page()
 
+    @contextmanager
+    def _access_budget(self, seconds):
+        """为嵌套页面操作设置共享截止时间并在退出时恢复。"""
+        previous = getattr(self, "_operation_deadline", None)
+        deadlines = [time.monotonic() + seconds]
+        for deadline in (previous, getattr(self, "_paper_deadline", None)):
+            if deadline is not None:
+                deadlines.append(deadline)
+        self._operation_deadline = min(deadlines)
+        try:
+            yield
+        finally:
+            self._operation_deadline = previous
+
+    def _remaining_timeout(self, milliseconds):
+        """将单次等待裁剪至剩余预算，不向 Playwright 传入零超时。"""
+        deadline = getattr(self, "_operation_deadline", None)
+        if deadline is None:
+            return milliseconds
+        remaining = int((deadline - time.monotonic()) * 1000)
+        if remaining <= 0:
+            raise AccessBudgetExceeded("Publisher page access budget exhausted")
+        return min(milliseconds, remaining)
+
+    def _navigation_timeout(self):
+        """返回受导航上限和共享预算共同约束的超时毫秒数。"""
+        return self._remaining_timeout(
+            CFG.PUBLISHER_NAVIGATION_TIMEOUT_SECONDS * 1000,
+        )
+
+    def _wait_with_budget(self, milliseconds):
+        """在剩余预算内等待，预算不足时停止后续访问。"""
+        allowed = self._remaining_timeout(milliseconds)
+        self.page.wait_for_timeout(allowed)
+        if allowed < milliseconds:
+            raise AccessBudgetExceeded("Publisher page access budget exhausted")
+
     def prewarm(self):
+        """在辅助预热预算内建立出版社会话。
+
+        Returns
+        -------
+        bool
+            是否成功完成预热。
+        """
+        with self._access_budget(CFG.PUBLISHER_PREWARM_BUDGET_SECONDS):
+            return self._prewarm()
+
+    def _prewarm(self):
         """预热导航到出版社域名根路径，建立 Cookie 同意等会话状态。
 
         冷启动浏览器后首次访问某些出版社（如 AIP 的 Osano consent）可能
@@ -186,12 +243,15 @@ class BasePublisherScraper:
             return True
         try:
             logger.info("Prewarming %s → %s", type(self).__name__, self.prewarm_url)
-            self.page.goto(self.prewarm_url, wait_until="domcontentloaded", timeout=120000)
-            self.page.wait_for_timeout(15000)
+            self.page.goto(
+                self.prewarm_url, wait_until="domcontentloaded",
+                timeout=self._navigation_timeout(),
+            )
+            self._wait_with_budget(15000)
             self.html = self.page.content()
             if self._is_cf_challenge_page(self.html, self.page.title()):
                 logger.info("Prewarm page hit CF challenge, waiting for it to clear")
-                self.page.wait_for_timeout(15000)
+                self._wait_with_budget(15000)
             logger.info("Prewarm done for %s", type(self).__name__)
             return True
         except Exception as exc:
@@ -408,6 +468,33 @@ class BasePublisherScraper:
         return clean_extracted_text(text) or ""
 
     def fetch_page(self, url=None, html_path=None, timeout=8000):
+        """在单篇共享预算内获取页面，兼容本地 HTML 读取。
+
+        Parameters
+        ----------
+        url : str, optional
+            论文页面 URL。
+        html_path : str or Path, optional
+            本地 HTML 文件。
+        timeout : int, optional
+            导航完成后的等待毫秒数，会裁剪至剩余预算。
+        """
+        self.html = ""
+        if url:
+            self.page_url = url
+        self._navigation_origin_url = (
+            getattr(self.page, "url", None) if url else None
+        )
+        try:
+            with self._access_budget(CFG.PUBLISHER_PAPER_BUDGET_SECONDS):
+                return self._fetch_page(url, html_path, timeout)
+        except Exception:
+            # Capture only this attempt's page, never a previous paper's HTML.
+            if url:
+                self.html = self._get_snapshot_html()
+            raise
+
+    def _fetch_page(self, url=None, html_path=None, timeout=8000):
         """获取论文页面 HTML 源码。
 
         支持两种模式：
@@ -435,7 +522,9 @@ class BasePublisherScraper:
 
             # ── 策略 "primary": 先 HTTP，失败再走浏览器 ──
             if self.http_fallback_mode and self.http_fallback_strategy == "primary":
-                if self._http_fetch(url, timeout_sec=max(timeout // 1000, 30)):
+                if self._http_fetch(
+                    url, timeout_sec=self._remaining_timeout(max(timeout, 30000)) / 1000,
+                ):
                     if not self._is_bot_page(self.html):
                         return
                     # HTTP 返回的是 bot/拦截页，继续降级走浏览器
@@ -447,24 +536,39 @@ class BasePublisherScraper:
 
             # ── 浏览器导航（原有逻辑） ──
             try:
-                self.page.goto(url, wait_until="domcontentloaded", timeout=120000)
+                self.page.goto(
+                    url, wait_until="domcontentloaded",
+                    timeout=self._navigation_timeout(),
+                )
             except Exception:
                 # Navigation may be interrupted by fast 302 redirect (e.g. APS
                 # link.aps.org → journals.aps.org).  Retry with final URL.
-                self.page.wait_for_timeout(3000)
+                self._wait_with_budget(3000)
                 try:
-                    self.page.goto(self.page.url, wait_until="domcontentloaded", timeout=120000)
+                    retry_url = self.page.url
+                    if (
+                        retry_url == self._navigation_origin_url
+                        or not isinstance(retry_url, str)
+                        or not retry_url.startswith(("http://", "https://"))
+                    ):
+                        retry_url = url
+                    self.page.goto(
+                        retry_url, wait_until="domcontentloaded",
+                        timeout=self._navigation_timeout(),
+                    )
                 except Exception as e2:
                     # 浏览器完全失败 → 尝试 HTTP fallback 兜底
                     if self.http_fallback_mode and self.http_fallback_strategy == "fallback":
-                        if self._http_fetch(url, timeout_sec=max(timeout // 1000, 30)):
+                        if self._http_fetch(
+                            url, timeout_sec=self._remaining_timeout(max(timeout, 30000)) / 1000,
+                        ):
                             return
                     self._save_error_html(url, "goto_retry_failed")
                     raise PageParseError(
                         f"Navigation failed after retry: {e2}"
                     ) from e2
             # 等待 timeout ms，给 Cloudflare Challenge 足够时间自动通过
-            self.page.wait_for_timeout(timeout)
+            self._wait_with_budget(timeout)
             self.html = self.page.content()
 
             # ── Cloudflare Challenge reload 恢复 ──
@@ -482,7 +586,10 @@ class BasePublisherScraper:
                     reload_remaining, self.page.title()[:60],
                 )
                 try:
-                    self.page.reload(wait_until="domcontentloaded", timeout=120000)
+                    self.page.reload(
+                        wait_until="domcontentloaded",
+                        timeout=self._navigation_timeout(),
+                    )
                 except Exception as e3:
                     logger.warning("Reload failed: %s", e3)
                     break
@@ -494,7 +601,7 @@ class BasePublisherScraper:
                     + CFG.PUBLISHER_CHALLENGE_RELOAD_WAIT_MS / 1000
                 )
                 while time.monotonic() < deadline:
-                    self.page.wait_for_timeout(10000)
+                    self._wait_with_budget(10000)
                     self.html = self.page.content()
                     if not self._is_cf_challenge_page(self.html, self.page.title()):
                         break
@@ -509,7 +616,9 @@ class BasePublisherScraper:
                         "Bot page detected (title=%s), trying HTTP fallback...",
                         title[:60],
                     )
-                    if self._http_fetch(url, timeout_sec=max(timeout // 1000, 30)):
+                    if self._http_fetch(
+                        url, timeout_sec=self._remaining_timeout(max(timeout, 30000)) / 1000,
+                    ):
                         return
                     # HTTP fallback 也失败，保留浏览器拿到的 HTML
                     logger.warning("HTTP fallback also failed, using browser HTML")
@@ -574,6 +683,13 @@ class BasePublisherScraper:
             is_closed = getattr(page, "is_closed", None)
             if callable(is_closed) and is_closed():
                 return ""
+            origin_url = getattr(self, "_navigation_origin_url", None)
+            if (
+                origin_url is not None
+                and page.url == origin_url
+                and page.url != getattr(self, "page_url", None)
+            ):
+                return ""
             return page.content() or ""
         except Exception as snapshot_err:
             # A navigation error can close the Playwright event loop before
@@ -618,7 +734,7 @@ class BasePublisherScraper:
                 return False
             save_path.write_text(html, encoding="utf-8")
             logger = logging.getLogger(__name__)
-            logger.warning(f"Error HTML saved to {save_path}")
+            logger.info(f"Error HTML saved to {save_path}")
             return True
         except Exception as save_err:
             logger = logging.getLogger(__name__)
@@ -636,6 +752,30 @@ class BasePublisherScraper:
             bool: 是 PDF 返回 True。
         """
         return bool(data and data[:5] == b"%PDF-")
+
+    def _cache_html_response(self, body, content_type=""):
+        """Cache an HTML response body for a later diagnostic snapshot.
+
+        Parameters
+        ----------
+        body : bytes or str or None
+            Response body returned by a PDF transport attempt.
+        content_type : str, optional
+            Response content type, used to avoid caching arbitrary binary data.
+        """
+        if not body or self._is_pdf_bytes(body if isinstance(body, bytes) else None):
+            return
+        if isinstance(body, str):
+            text = body
+        else:
+            content_type_lower = str(content_type or "").lower()
+            body_prefix = body.lstrip()[:100].lower()
+            if "html" not in content_type_lower and not body_prefix.startswith(
+                (b"<html", b"<!doctype html")
+            ):
+                return
+            text = body.decode("utf-8", errors="replace")
+        self.html = text
 
     def _http_get_with_cookies(self, pdf_url: str, page_url: str | None,
                                ua: str, timeout_sec: int = 120) -> bytes | None:
@@ -658,8 +798,8 @@ class BasePublisherScraper:
         try:
             cookies = self.context.cookies()
             session = py_requests.Session()
-            # PDF retrieval must use the institution's network exit.  Never
-            # inherit HTTP(S)_PROXY used by Phase C abstract scraping.
+            # Ignore ambient proxies; only an explicit source route (Optica)
+            # may override institutional access.
             session.trust_env = False
             for c in cookies:
                 # requests 的 cookie 需要 domain 与目标主机匹配才会发送；
@@ -674,14 +814,29 @@ class BasePublisherScraper:
                 "User-Agent": ua,
                 "Referer": page_url or "",
             })
+            explicit_proxy = getattr(self, "explicit_proxy", None)
+            if explicit_proxy:
+                proxy_url = explicit_proxy["server"]
+                if explicit_proxy.get("username"):
+                    parts = urlsplit(proxy_url)
+                    credentials = quote(explicit_proxy["username"], safe="") + ":"
+                    credentials += quote(
+                        explicit_proxy.get("password", ""), safe="")
+                    proxy_url = urlunsplit(parts._replace(
+                        netloc=credentials + "@" + parts.netloc))
+                session.proxies.update({"http": proxy_url, "https": proxy_url})
             resp = session.get(pdf_url, timeout=timeout_sec)
             self.last_download_diagnostics = {
-                "route": "requests_direct",
+                "route": ("requests_proxy" if explicit_proxy
+                          else "requests_direct"),
                 "requested_url": pdf_url,
                 "final_url": resp.url,
                 "http_status": resp.status_code,
                 "content_type": resp.headers.get("Content-Type", ""),
             }
+            self._cache_html_response(
+                resp.content, resp.headers.get("Content-Type", ""),
+            )
             resp.raise_for_status()
             return resp.content
         except Exception as err:
@@ -718,7 +873,13 @@ class BasePublisherScraper:
                     "content-type", ""
                 ),
             }
-            return resp.body()
+            body = resp.body()
+            self._cache_html_response(
+                body, (getattr(resp, "headers", {}) or {}).get(
+                    "content-type", ""
+                ),
+            )
+            return body
         except Exception as err:
             logger.debug(f"Context request download failed ({err})")
             return None
@@ -753,6 +914,12 @@ class BasePublisherScraper:
             return pdf_body
         except Exception as err:
             logger.debug(f"Browser navigation download failed: {err}")
+            try:
+                page_html = self.page.content()
+                if isinstance(page_html, str) and page_html:
+                    self.html = page_html
+            except Exception:
+                pass
             return None
 
     def download_pdf(self, pdf_url: str, page_url: str | None = None,
@@ -774,8 +941,8 @@ class BasePublisherScraper:
             pdf_url:  PDF 下载链接。
             page_url: 论文页面 URL，提供后先访问此页面建立上下文。
             timeout:  三级下载各自请求的超时时间（毫秒），默认 60000。
-                      注意：先访问文章页的 goto 保留固定的 120s 导航超时，
-                      不随此参数变化。
+                      文章页预热由 prewarm_budget_seconds 单独限制，
+                      导航使用 navigation_timeout_seconds 上限。
 
         Returns:
             bytes: PDF 文件的原始字节。
@@ -785,18 +952,37 @@ class BasePublisherScraper:
         """
         logger = logging.getLogger(__name__)
 
+        # A downloader is reused across papers and candidate URLs.  Clear the
+        # previous page before each attempt so an E2 error snapshot cannot
+        # accidentally persist HTML from an earlier paper.
+        self.page_url = page_url or ""
+        self.html = ""
+        self._navigation_origin_url = None
+
         # 先在论文页面建立上下文（referrer / cookie / session）
         if page_url:
             logger.debug(f"访问论文页面建立上下文: {page_url}")
-            try:
-                self.page.goto(page_url, wait_until="domcontentloaded",
-                               timeout=max(timeout, 120000))
-                self.page.wait_for_timeout(15000)
-            except Exception as error:
-                # A DOI landing page may timeout or be blocked while the
-                # actual PDF endpoint is still reachable.  Keep trying the
-                # supplied PDF URL instead of aborting the whole chain.
-                logger.warning("论文页预热失败，继续尝试 PDF URL: %s", error)
+            with self._access_budget(CFG.PUBLISHER_PREWARM_BUDGET_SECONDS):
+                try:
+                    self.page.goto(
+                        page_url, wait_until="domcontentloaded",
+                        timeout=self._navigation_timeout(),
+                    )
+                    self._wait_with_budget(15000)
+                    page_html = self.page.content()
+                    if isinstance(page_html, str):
+                        self.html = page_html
+                except Exception as error:
+                    # A DOI landing page may timeout or be blocked while the
+                    # actual PDF endpoint is still reachable.  Keep trying the
+                    # supplied PDF URL instead of aborting the whole chain.
+                    logger.warning("论文页预热失败，继续尝试 PDF URL: %s", error)
+                    try:
+                        page_html = self.page.content()
+                        if isinstance(page_html, str) and page_html:
+                            self.html = page_html
+                    except Exception:
+                        pass
 
             # 仅 APS 需要：从文章页提取同域 PDF 直链，改写 link.aps.org
             # 跨域重定向链接（其他 publisher 关闭，避免误选配图链接）。
@@ -882,7 +1068,8 @@ class BasePublisherScraper:
             self.browser_session = None
             self.context = None
             self.page = None
-        if self.user_data_dir and self.user_data_dir.exists():
+        if (not getattr(self, "preserve_profile", False)
+                and self.user_data_dir and self.user_data_dir.exists()):
             shutil.rmtree(self.user_data_dir, ignore_errors=True)
 
 
