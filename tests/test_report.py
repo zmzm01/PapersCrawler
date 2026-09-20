@@ -324,6 +324,29 @@ def test_decision_summary_does_not_add_paper_heading():
     assert "## 本期决策摘要" not in md
 
 
+def test_adjacent_observation_header_keeps_c_list_compact():
+    """C 类头部清单只列标题和原文链接，判断理由保留在逐篇详情。"""
+    reason = "该论文属于邻近领域，但与核心方向距离较远。"
+    paper = _sample_paper(
+        title="Adjacent observation",
+        relevance_category="C",
+        relevance_basis="fulltext",
+        relevance_reason=reason,
+    )
+
+    markdown = generate_report([paper], format="markdown")
+    markdown_header = markdown.split("## Adjacent observation", 1)[0]
+    assert reason not in markdown_header
+    assert markdown.count(reason) == 1
+    assert "**Adjacent observation** [原文]" in markdown_header
+
+    html = generate_report([paper], format="html", full_html=False)
+    html_header = html.split("<h2>Adjacent observation</h2>", 1)[0]
+    assert reason not in html_header
+    assert html.count(reason) == 1
+    assert "<strong>Adjacent observation</strong> <a" in html_header
+
+
 def test_report_no_publisher_no_pdf_in_metadata():
     """删除「出版社」与「PDF」字段（2026-07-25 调整后只剩 期刊）。"""
     md = generate_report([_sample_paper()], format="markdown", toc=False)

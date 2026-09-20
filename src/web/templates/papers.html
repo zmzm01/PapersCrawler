@@ -1,23 +1,33 @@
 {% extends "base.html" %}
-{% block title %}Papers{% endblock %}
+{% block title %}论文{% endblock %}
 {% block content %}
-<h2 data-i18n="papers.title">Papers</h2>
+<header class="page-header">
+  <div>
+    <p class="page-kicker">LIBRARY</p>
+    <h2 data-i18n="papers.title">论文</h2>
+    <p class="page-intro" data-i18n="papers.intro">浏览已收集论文，并按有效分类和处理状态筛选。</p>
+  </div>
+</header>
 
-<div class="papers-toolbar">
-  <label data-i18n="papers.category_label">Effective Category:</label>
-  <select id="category-select" onchange="changeCategory()">
+<div class="papers-toolbar" role="group" aria-label="论文筛选">
+  <label class="toolbar-field">
+    <span data-i18n="papers.category_label">有效分类</span>
+    <select id="category-select" onchange="changeCategory()" aria-label="有效分类">
     <option value="a" {% if category_filter == 'a' %}selected{% endif %} data-i18n="papers.category_a">A Only</option>
     <option value="b" {% if category_filter == 'b' %}selected{% endif %} data-i18n="papers.category_b">B Only</option>
     <option value="ab" {% if category_filter == 'ab' %}selected{% endif %} data-i18n="papers.category_ab">A/B Only</option>
     <option value="all" {% if category_filter == 'all' %}selected{% endif %} data-i18n="papers.category_all">All</option>
-  </select>
-  <label data-i18n="papers.sort_label">Sort by:</label>
-  <select id="sort-select" onchange="changeSort()">
+    </select>
+  </label>
+  <label class="toolbar-field">
+    <span data-i18n="papers.sort_label">排序</span>
+    <select id="sort-select" onchange="changeSort()" aria-label="排序方式">
     <option value="created" {% if sort_by == 'created' %}selected{% endif %} data-i18n="papers.sort_created">Created Date</option>
     <option value="published" {% if sort_by == 'published' %}selected{% endif %} data-i18n="papers.sort_published">Published Date</option>
     <option value="summary" {% if sort_by == 'summary' %}selected{% endif %} data-i18n="papers.sort_summary">Summary Date</option>
-  </select>
-  <label class="summary-filter-label">
+    </select>
+  </label>
+  <label class="summary-filter-label toolbar-check">
     <input type="checkbox" id="summary-only" {% if has_summary_filter %}checked{% endif %} onchange="changeSummaryFilter()">
     <span data-i18n="papers.has_summary">已生成总结</span>
   </label>
@@ -48,15 +58,15 @@
   <tbody>
     {% for p in papers %}
     <tr>
-      <td class="td-date">
+      <td class="td-date" data-label="日期" data-label-i18n="papers.date">
         {% if sort_by == 'created' %}{{ (p.created_date or '—')[:10] }}
         {% elif sort_by == 'summary' %}{{ (p.llm_summary_date or '—')[:10] }}
         {% else %}{{ (p.paperdate_page or p.paperdate_crossref or p.paperdate_rss or '—')[:10] }}
         {% endif %}
       </td>
-      <td class="td-title">{{ p.title or '—' }}</td>
-      <td>{{ p.journal or '—' }}</td>
-      <td>
+      <td class="td-title" data-label="标题" data-label-i18n="papers.title_col">{{ p.title or '—' }}</td>
+      <td data-label="期刊" data-label-i18n="papers.journal">{{ p.journal or '—' }}</td>
+      <td data-label="相关性" data-label-i18n="papers.relevance">
         {% if p.llm_relevance_status == 'success' %}
           {% set cat = p.effective_relevance_category or '?' %}
           {% if cat == 'A' %}
@@ -79,7 +89,7 @@
         <span class="badge badge-pending" data-i18n="papers.pending">Pending</span>
         {% endif %}
       </td>
-      <td class="td-doi"><code>{{ p.doi or '—' }}</code></td>
+      <td class="td-doi" data-label="DOI" data-label-i18n="papers.doi"><code>{{ p.doi or '—' }}</code></td>
     </tr>
     {% endfor %}
   </tbody>

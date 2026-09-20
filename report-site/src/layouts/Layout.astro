@@ -32,6 +32,7 @@ const currentYear = new Date().getFullYear();
 		<title>{title}</title>
 	</head>
 	<body class="theme-papers">
+		<a class="skip-link" href="#main-content">跳到主要内容</a>
 		<header class="site-header">
 			<nav class="site-nav" aria-label="主导航">
 				<a class="brand" href="/">PapersCrawler</a>
@@ -41,7 +42,7 @@ const currentYear = new Date().getFullYear();
 				</div>
 			</nav>
 		</header>
-		<main><slot /></main>
+		<main id="main-content"><slot /></main>
 		<footer>
 			<span>© {currentYear} PapersCrawler</span>
 			<a href="/">报告归档</a>
@@ -78,6 +79,8 @@ const currentYear = new Date().getFullYear();
 	a:focus-visible, button:focus-visible, summary:focus-visible { outline: 3px solid #c27b22; outline-offset: 3px; }
 	button { font: inherit; }
 	time, .grade, .report-count { font-variant-numeric: tabular-nums; }
+	.skip-link { background: var(--ink); border-radius: 0 0 .35rem 0; color: #fff; left: 0; padding: .55rem .85rem; position: fixed; text-decoration: none; top: -4rem; z-index: 30; }
+	.skip-link:focus { top: 0; }
 	.site-header {
 		backdrop-filter: blur(12px);
 		background: color-mix(in srgb, var(--surface) 88%, transparent);
@@ -87,7 +90,7 @@ const currentYear = new Date().getFullYear();
 		z-index: 10;
 	}
 	.site-nav, main, footer { width: min(100% - 2.5rem, 1240px); margin-inline: auto; }
-	.site-nav { align-items: center; display: flex; justify-content: space-between; min-height: 4.5rem; }
+	.site-nav { align-items: center; display: flex; gap: 1.5rem; justify-content: space-between; min-height: 4.5rem; }
 	.site-nav a, footer a { text-decoration: none; }
 	.site-links { display: flex; gap: 1.2rem; }
 	.site-links a { color: var(--muted); font-size: .88rem; }
@@ -138,6 +141,8 @@ const currentYear = new Date().getFullYear();
 	.download:hover { background: var(--accent); color: var(--surface); }
 	.report-main > h1 { font-family: var(--display); font-size: clamp(2.4rem, 6vw, 4.4rem); letter-spacing: -.06em; line-height: 1.05; margin: .45rem 0; overflow-wrap: anywhere; }
 	.report-summary { color: var(--muted); font-size: 1.1rem; line-height: 1.7; margin: 0; max-width: 58rem; overflow-wrap: anywhere; }
+	.reading-progress { background: color-mix(in srgb, var(--line) 65%, transparent); height: 3px; left: 0; overflow: hidden; position: fixed; right: 0; top: 0; z-index: 11; }
+	.reading-progress span { background: var(--accent); display: block; height: 100%; transform: scaleX(0); transform-origin: left center; transition: transform .12s linear; width: 100%; }
 	.report-tools { align-items: end; border-bottom: 1px solid var(--line); display: flex; gap: 1rem; justify-content: space-between; margin-top: 2rem; padding-bottom: 1rem; }
 	.category-overview { display: flex; flex-wrap: wrap; gap: .55rem; }
 	.category-overview a { align-items: center; background: var(--surface); border: 1px solid var(--line); border-radius: .4rem; display: grid; gap: 0 .45rem; grid-template-columns: auto auto; min-height: 44px; padding: .45rem .65rem; text-decoration: none; }
@@ -231,6 +236,7 @@ const currentYear = new Date().getFullYear();
 	@media (max-width: 480px) {
 		.site-nav { min-height: 4rem; }
 		.brand { font-size: 1.1rem; }
+		.site-links { gap: .8rem; }
 		.site-links a { font-size: .82rem; }
 		.report-actions { align-items: flex-start; flex-direction: column; gap: .7rem; }
 		.action-links { justify-content: flex-start; }
@@ -243,6 +249,7 @@ const currentYear = new Date().getFullYear();
 	@media (prefers-reduced-motion: reduce) {
 		html { scroll-behavior: auto; }
 		*, *::before, *::after { scroll-behavior: auto !important; transition-duration: .01ms !important; }
+		.reading-progress span { transition: none; }
 	}
 	@media print {
 		body { background: #fff; }

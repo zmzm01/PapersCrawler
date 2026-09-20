@@ -1,7 +1,14 @@
 {% extends "base.html" %}
-{% block title %}Dashboard{% endblock %}
+{% block title %}仪表盘{% endblock %}
 {% block content %}
-<h2 data-i18n="dashboard.title">Dashboard</h2>
+<header class="page-header">
+  <div>
+    <p class="page-kicker">PAPER PIPELINE</p>
+    <h2 data-i18n="dashboard.title">仪表盘</h2>
+    <p class="page-intro" data-i18n="dashboard.intro">查看论文收集、筛选和报告生成的当前状态。</p>
+  </div>
+  <span class="live-indicator"><span aria-hidden="true"></span><span data-i18n="dashboard.live">每 10 秒更新</span></span>
+</header>
 
 <div class="stats-grid" id="dashboard-stats">
   <div class="stat-card">
@@ -18,18 +25,36 @@
   </div>
 </div>
 
-<h3 data-i18n="dashboard.phase_charts">Pipeline Status</h3>
-<div id="phase-charts" class="chart-grid"></div>
+<section class="dashboard-section" aria-labelledby="phase-title">
+  <div class="section-heading">
+    <div>
+      <p class="page-kicker">PIPELINE</p>
+      <h3 id="phase-title" data-i18n="dashboard.phase_charts">流水线状态</h3>
+    </div>
+    <span class="section-hint" data-i18n="dashboard.phase_hint">成功 / 失败 / 跳过</span>
+  </div>
+  <div id="phase-charts" class="chart-grid" aria-live="polite">
+    <div class="async-state" data-i18n="dashboard.loading">正在读取状态…</div>
+  </div>
+</section>
 
-<h3 data-i18n="dashboard.weekly_title" style="margin-top:2rem;">Weekly Collection (Last 7 Days)</h3>
-<div id="weekly-chart" class="chart-grid">
-  <div style="padding:1rem 0;color:var(--text-muted);font-style:italic;" data-i18n="dashboard.weekly_loading">Loading...</div>
-</div>
-<div class="chart-legend" id="weekly-legend" style="display:none;">
-  <span class="c-success">■ <span data-i18n="dashboard.weekly_reportable">Reportable</span></span>
-  <span class="c-failed">■ <span data-i18n="dashboard.weekly_failed">Processing Failed</span></span>
-  <span class="c-pending">■ <span data-i18n="dashboard.weekly_other">Other / Pending</span></span>
-</div>
+<section class="dashboard-section" aria-labelledby="weekly-title">
+  <div class="section-heading">
+    <div>
+      <p class="page-kicker">RECENT ACTIVITY</p>
+      <h3 id="weekly-title" data-i18n="dashboard.weekly_title">近 7 日收集趋势</h3>
+    </div>
+    <span class="section-hint" data-i18n="dashboard.weekly_hint">按入库日期</span>
+  </div>
+  <div id="weekly-chart" class="chart-grid" aria-live="polite">
+    <div class="async-state" data-i18n="dashboard.weekly_loading">正在读取趋势…</div>
+  </div>
+  <div class="chart-legend" id="weekly-legend" hidden>
+    <span class="c-success">■ <span data-i18n="dashboard.weekly_reportable">可报告</span></span>
+    <span class="c-failed">■ <span data-i18n="dashboard.weekly_failed">处理失败</span></span>
+    <span class="c-pending">■ <span data-i18n="dashboard.weekly_other">其他 / 待处理</span></span>
+  </div>
+</section>
 
 <script>
 const CHART_LABELS = {
@@ -56,7 +81,7 @@ function renderBreakdown(phases) {
   if (rows.length === 0) return;
   const wrapper = document.createElement('div');
   wrapper.id = 'breakdown-table-wrapper';
-  wrapper.style.marginTop = '1.5rem';
+  wrapper.className = 'breakdown-wrapper';
   wrapper.innerHTML = `<h3 style="margin-bottom:0.5rem;font-size:1rem;" data-i18n="dashboard.breakdown_title">Failed / Skipped reasons</h3>
     <table class="config-table">
       <thead><tr><th>Phase</th><th>Reason</th><th>Count</th></tr></thead>
@@ -67,7 +92,9 @@ function renderBreakdown(phases) {
 }
 
 async function refreshDashboard() {
+  try {
   const r = await fetch('/pipeline/status');
+  if (!r.ok) throw new Error('status ' + r.status);
   const data = await r.json();
   const container = document.getElementById('phase-charts');
   container.innerHTML = '';
@@ -78,7 +105,14 @@ async function refreshDashboard() {
 
   // Render chart rows — skip segments with 0 count to avoid min-width sliver
   // pending 在 UI 层合并到 skipped（后端数据不动）
-  for (const [key, counts] of Object.entries(data.phases)) {
+  const phaseEntries = Object.entries(data.phases || {});
+  if (phaseEntries.length === 0) {
+    document.getElementById('breakdown-table-wrapper')?.remove();
+    container.innerHTML = '<div class="async-state empty" data-i18n="dashboard.empty">暂无流水线数据。</div>';
+    if (typeof switchLanguage === 'function') switchLanguage(currentLang);
+    return;
+  }
+  for (const [key, counts] of phaseEntries) {
     const skippedTotal = (counts.skipped || 0) + (counts.pending || 0);
     const total = counts.success + counts.failed + skippedTotal || 1;
     const pct = n => ((n / total) * 100).toFixed(1);
@@ -107,8 +141,15 @@ async function refreshDashboard() {
   legend.innerHTML = '<span class="c-success">■ <span data-i18n="pipeline.success">Success</span></span> <span class="c-failed">■ <span data-i18n="pipeline.failed">Failed</span></span> <span class="c-skipped">■ <span data-i18n="pipeline.skipped">Skipped</span></span>';
   container.appendChild(legend);
 
-  renderBreakdown(data.phases);
+  renderBreakdown(data.phases || {});
   if (typeof switchLanguage === 'function') switchLanguage(currentLang);
+  } catch (error) {
+    document.getElementById('breakdown-table-wrapper')?.remove();
+    document.getElementById('phase-charts').innerHTML =
+      '<div class="async-state error" data-i18n="dashboard.load_error">暂时无法读取状态，请稍后重试。</div>';
+    if (typeof switchLanguage === 'function') switchLanguage(currentLang);
+    console.warn('Dashboard status error:', error);
+  }
 }
 
 refreshDashboard();
@@ -119,13 +160,20 @@ setInterval(refreshDashboard, 10000);
 async function refreshWeeklyChart() {
   try {
     const r = await fetch('/pipeline/weekly-stats');
+    if (!r.ok) throw new Error('weekly status ' + r.status);
     const data = await r.json();
-    if (!data.ok || !data.days || data.days.length === 0) return;
-
     const container = document.getElementById('weekly-chart');
+    if (!data.ok || !data.days || data.days.length === 0) {
+      container.innerHTML =
+        '<div class="async-state empty" data-i18n="dashboard.empty">暂无趋势数据。</div>';
+      const legend = document.getElementById('weekly-legend');
+      if (legend) legend.hidden = true;
+      if (typeof switchLanguage === 'function') switchLanguage(currentLang);
+      return;
+    }
     container.innerHTML = '';
     const legend = document.getElementById('weekly-legend');
-    if (legend) legend.style.display = '';
+    if (legend) legend.hidden = false;
 
     data.days.forEach(day => {
       const total = day.total || 1;
@@ -151,6 +199,12 @@ async function refreshWeeklyChart() {
       container.appendChild(row);
     });
   } catch (e) {
+    const container = document.getElementById('weekly-chart');
+    container.innerHTML =
+      '<div class="async-state error" data-i18n="dashboard.weekly_error">暂时无法读取趋势，请稍后重试。</div>';
+    const legend = document.getElementById('weekly-legend');
+    if (legend) legend.hidden = true;
+    if (typeof switchLanguage === 'function') switchLanguage(currentLang);
     console.error('Weekly chart error:', e);
   }
 }

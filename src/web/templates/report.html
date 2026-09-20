@@ -1,13 +1,19 @@
 {% extends "base.html" %}
-{% block title %}Report{% endblock %}
+{% block title %}报告{% endblock %}
 {% block content %}
-<h2 data-i18n="report.title">Report</h2>
+<header class="page-header">
+  <div>
+    <p class="page-kicker">READING ROOM</p>
+    <h2 data-i18n="report.title">报告</h2>
+    <p class="page-intro" data-i18n="report.intro">选择一份报告，在当前页面阅读或下载 Markdown 文件。</p>
+  </div>
+</header>
 
 {% if reports %}
 <div class="report-viewer">
   <div class="report-viewer-toolbar">
     <label class="report-select-label">
-      <span data-i18n="report.choose_report">Report:</span>
+      <span data-i18n="report.choose_report">查看报告</span>
       <select id="report-select" onchange="window.location.href='/report?show=' + encodeURIComponent(this.value)">
         <option value="" data-i18n="report.select_hint">-- Select a report --</option>
         {% for r in reports %}

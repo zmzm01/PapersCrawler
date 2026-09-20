@@ -17,7 +17,7 @@ const papers = contentItems(report.content, 'papers');
 		})}
 	</nav>
 	<details class="mobile-paper-index">
-		<summary>论文目录 · {papers.length}</summary>
+		<summary>论文目录 · <span data-mobile-index-count>{papers.length}</span></summary>
 		<nav aria-label="移动端论文目录">
 			{papers.map((paper, index) => {
 				const title = contentText(paper, 'title') || '未命名论文';

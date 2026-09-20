@@ -36,7 +36,7 @@
 >
 > **邻近观察（C，轻量收录）**
 {% for p in adjacent_papers %}
-> - **{{ p.title }}**{% if p.matched_subdomains_labels %} · {{ p.matched_subdomains_labels|join('、') }}{% endif %} · {{ p.relevance_basis }} — {{ p.one_sentence or p.relevance_reason }}{% if p.page_url %} [原文]({{ p.page_url }}){% endif %}{{ '\n' }}
+> - **{{ p.title }}**{% if p.page_url %} [原文]({{ p.page_url }}){% endif %}{{ '\n' }}
 {% else %}
 > - 无{{ '\n' }}
 {% endfor %}

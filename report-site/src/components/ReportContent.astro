@@ -118,7 +118,7 @@ function secureExternalUrl(value: string | undefined): string | undefined {
 	<div class="section-title">
 		<p>CATEGORY {groupCategory}</p>
 		<h2>{groupLabel}</h2>
-		<span>{items.length} 篇</span>
+		<span data-category-count={groupCategory}>{items.length} 篇</span>
 	</div>
 	<div class="paper-list">
 		{items.map(({ paper, paperIndex }) => {
