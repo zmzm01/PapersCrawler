@@ -320,7 +320,7 @@ def test_phase_e2_reuses_imported_pdf_without_pdf_url(db, tmp_path, monkeypatch)
             self.page = SimpleNamespace(wait_for_timeout=lambda _delay: None)
 
         def start_browser(self, _proxy):
-            return None
+            raise AssertionError("local PDF must not start a browser")
 
         def download_pdf(self, *_args, **_kwargs):
             raise AssertionError("imported PDF should not be downloaded")
@@ -344,7 +344,8 @@ def test_phase_e2_reuses_imported_pdf_without_pdf_url(db, tmp_path, monkeypatch)
     monkeypatch.setattr(phase_e2_module, "BasePublisherScraper", FakeDownloader)
     monkeypatch.setattr(phase_e2_module, "MinerUParser", FakeParser)
     monkeypatch.setitem(phase_e2_module.SCRAPER_MAP, "aps", (None, None, None))
-    monkeypatch.setattr(phase_e2_module.time, "sleep", lambda _delay: None)
+    waits = []
+    monkeypatch.setattr(phase_e2_module.time, "sleep", waits.append)
     monkeypatch.setattr(phase_e2_module.CFG, "SKIP_PHASE_E2", False)
     monkeypatch.setattr(phase_e2_module.CFG, "MINERU_TOKEN", "test-token")
     monkeypatch.setattr(phase_e2_module.CFG, "FULLTEXT_DOWNLOAD_DELAY_MIN", 0)
@@ -358,3 +359,330 @@ def test_phase_e2_reuses_imported_pdf_without_pdf_url(db, tmp_path, monkeypatch)
     ).fetchone()
     assert row["mineru_parse_status"] == "success"
     assert row["mineru_output_dir"] == f"mineru_output/{safe_doi}"
+
+    assert waits == []
+    assert db.conn.execute("SELECT COUNT(*) FROM fulltext_download_events").fetchone()[0] == 0
+
+
+def test_phase_e2_resolves_landing_candidates_before_pdf_download():
+    """Page-aware E2 must not pass article and DOI landing URLs as PDFs."""
+    candidates = [
+        {"url": "https://www.nature.com/articles/s41467-026-77754-z"},
+        {"url": "https://doi.org/10.1038/s41467-026-77754-z"},
+    ]
+
+    assert phase_e2_module._select_download_candidates(
+        candidates, None, True,
+    ) == []
+    assert phase_e2_module._select_download_candidates(
+        candidates + [{
+            "url": "https://www.nature.com/articles/"
+            "s41467-026-77754-z_reference.pdf",
+        }],
+        None,
+        True,
+    )[-1]["url"].endswith("_reference.pdf")
+    assert phase_e2_module._select_download_candidates(
+        [{"url": "https://publisher.test/download?id=1"}],
+        "https://publisher.test/download?id=1",
+        True,
+    )
+
+
+def test_phase_e2_parses_nature_page_before_downloading_pdf(monkeypatch, tmp_path):
+    """E2 uses Nature's page parser to discover the Article in Press PDF."""
+    doi = "10.1038/s41467-026-77754-z"
+    page_url = f"https://www.nature.com/articles/{doi.split('/', 1)[1]}"
+    pdf_url = f"{page_url}_reference.pdf"
+    downloaded = []
+    updated_urls = []
+
+    paper = {
+        "doi": doi,
+        "publisher": "nature",
+        "pdf_url": None,
+        "page_url": page_url,
+    }
+
+    class FakeDB:
+        """Minimal database double for a lazy Nature PDF resolution."""
+
+        def get_relevance_screen_candidates(self, **_kwargs):
+            return [paper]
+
+        def get_fulltext_locations(self, _doi):
+            return [
+                {"url": page_url, "source": "crossref", "priority": 0},
+                {
+                    "url": f"https://doi.org/{doi}",
+                    "source": "openalex",
+                    "priority": 20,
+                },
+            ]
+
+        def update_publisher_pdf_url(self, _doi, url):
+            updated_urls.append(url)
+
+        def claim_fulltext_download(self, *_args):
+            return True
+
+        def finish_fulltext_download(self, *_args, **_kwargs):
+            return None
+
+        def update_mineru_result(self, *_args):
+            return None
+
+        def update_mineru_error(self, *_args):
+            raise AssertionError("Nature page resolution should succeed")
+
+    class FakeDownloader:
+        """Publisher scraper double exposing page parsing and PDF download."""
+
+        skip_phase_c_if_crossref_abstract = True
+        browser_backend = "camoufox"
+
+        def __init__(self, _directory):
+            self.page = SimpleNamespace(
+                wait_for_timeout=lambda _delay: None,
+            )
+            self.fetches = []
+
+        def start_browser(self, _proxy, backend=None):
+            self.browser_backend = backend or self.browser_backend
+
+        def fetch_page(self, url, timeout):
+            self.fetches.append((url, timeout))
+
+        def parse_page(self):
+            return SimpleNamespace(pdf_url=pdf_url)
+
+        def download_pdf(self, url, page_url=None):
+            downloaded.append((url, page_url))
+            return b"%PDF-1.7\nresolved from Nature page"
+
+        def close(self):
+            return None
+
+    class FakeParser:
+        """MinerU double that writes a successful parse marker."""
+
+        def __init__(self, _token):
+            return None
+
+        def parse_pdf(self, _pdf_path, output_dir):
+            output_dir.mkdir(parents=True, exist_ok=True)
+            (output_dir / "full.md").write_text(
+                "# Nature full text", encoding="utf-8",
+            )
+            return output_dir
+
+    monkeypatch.setattr(phase_e2_module, "BROWSER_SESSION_DIR", tmp_path / "sessions")
+    monkeypatch.setattr(phase_e2_module, "MINERU_OUTPUT_DIR", tmp_path / "mineru")
+    monkeypatch.setattr(phase_e2_module, "MinerUParser", FakeParser)
+    monkeypatch.setitem(
+        phase_e2_module.SCRAPER_MAP,
+        "nature",
+        (FakeDownloader, tmp_path / "sessions" / "nature", None),
+    )
+    monkeypatch.setattr(phase_e2_module.CFG, "SKIP_PHASE_E2", False)
+    monkeypatch.setattr(phase_e2_module.CFG, "MINERU_TOKEN", "token")
+    monkeypatch.setattr(phase_e2_module.CFG, "BROWSER_FALLBACK_ON_TASK_FAILURE", False)
+    monkeypatch.setattr(phase_e2_module.CFG, "FULLTEXT_DOWNLOAD_DELAY_MIN", 0)
+    monkeypatch.setattr(phase_e2_module.CFG, "FULLTEXT_DOWNLOAD_DELAY_MAX", 0)
+    monkeypatch.setattr(phase_e2_module.time, "sleep", lambda _delay: None)
+
+    phase_e2_module.phase_e2_mineru(FakeDB())
+
+    assert updated_urls == [pdf_url]
+    assert downloaded == [(pdf_url, page_url)]
+
+
+def test_phase_e2_saves_html_snapshot_on_download_failure(monkeypatch, tmp_path):
+    """E2 download failures retain the page HTML for later diagnosis."""
+    row = {
+        "doi": "10/x/html-failure",
+        "publisher": "aps",
+        "pdf_url": "https://publisher.test/paper.pdf",
+        "page_url": "https://publisher.test/article",
+    }
+    saved = []
+
+    class FakeDB:
+        """Minimal database double for one failing E2 paper."""
+
+        def get_relevance_screen_candidates(self, **_kwargs):
+            return [row]
+
+        def claim_fulltext_download(self, *_args):
+            return True
+
+        def finish_fulltext_download(self, *_args, **_kwargs):
+            return None
+
+        def update_mineru_error(self, *_args):
+            return None
+
+    class FakeDownloader:
+        """Downloader double exposing the diagnostic snapshot hook."""
+
+        browser_backend = "camoufox"
+
+        def __init__(self, _directory):
+            self.page = SimpleNamespace(
+                wait_for_timeout=lambda _delay: None,
+            )
+
+        def start_browser(self, _proxy, backend=None):
+            self.browser_backend = backend or self.browser_backend
+
+        def download_pdf(self, *_args, **_kwargs):
+            raise RuntimeError("HTML challenge response")
+
+        def _save_error_html(self, url, tag):
+            saved.append((url, tag))
+            return True
+
+        def close(self):
+            return None
+
+    class FakeParser:
+        """Parser double that must not receive a failed download."""
+
+        def __init__(self, _token):
+            return None
+
+        def parse_pdf(self, *_args, **_kwargs):
+            raise AssertionError("failed download must not reach MinerU")
+
+    monkeypatch.setattr(phase_e2_module, "BROWSER_SESSION_DIR", tmp_path / "sessions")
+    monkeypatch.setattr(phase_e2_module, "MINERU_OUTPUT_DIR", tmp_path / "mineru")
+    monkeypatch.setattr(phase_e2_module, "MinerUParser", FakeParser)
+    monkeypatch.setitem(
+        phase_e2_module.SCRAPER_MAP,
+        "aps",
+        (FakeDownloader, tmp_path / "sessions" / "aps", None),
+    )
+    monkeypatch.setattr(phase_e2_module.CFG, "SKIP_PHASE_E2", False)
+    monkeypatch.setattr(phase_e2_module.CFG, "MINERU_TOKEN", "token")
+    monkeypatch.setattr(phase_e2_module.CFG, "BROWSER_FALLBACK_ON_TASK_FAILURE", False)
+    monkeypatch.setattr(phase_e2_module.CFG, "FULLTEXT_DOWNLOAD_DELAY_MIN", 0)
+    monkeypatch.setattr(phase_e2_module.CFG, "FULLTEXT_DOWNLOAD_DELAY_MAX", 0)
+    monkeypatch.setattr(phase_e2_module.time, "sleep", lambda _delay: None)
+
+    phase_e2_module.phase_e2_mineru(FakeDB())
+
+    assert len(saved) == 1
+    assert saved[0][0] == "https://publisher.test/paper.pdf"
+    assert saved[0][1] == "phaseE2_pdf_download_10/x/html-failure"
+
+
+@pytest.mark.parametrize(
+    "outcome", ["success", "accepted", "fallback_accepted", "failure", "launch_failure"],
+)
+def test_e2_network_spacing_and_terminal_outcomes(
+    db, tmp_path, monkeypatch, caplog, outcome,
+):
+    """Network work remains paced, with no terminal retry or trailing wait."""
+    import logging
+
+    calls = []
+    waits = []
+    clock = [100.0]
+    mineru_dir = tmp_path / "mineru"
+    for suffix in ("first", "second", "local"):
+        doi = f"10/x/{suffix}"
+        _paper(db, doi)
+        db.update_relevance_screen(doi, "A", "[]", "high", "", "success", "now")
+    local_dir = mineru_dir / "10_x_local"
+    local_dir.mkdir(parents=True)
+    (local_dir / "paper.pdf").write_bytes(b"%PDF-1.7 local")
+
+    class Downloader:
+        """Record transport calls without accessing the network."""
+
+        def __init__(self, _directory):
+            pass
+
+        def start_browser(self, _proxy, backend=None):
+            self.browser_backend = backend
+            calls.append(("launch", backend))
+            if outcome == "launch_failure":
+                raise RuntimeError("browser unavailable")
+
+        def download_pdf(self, _url, page_url=None):
+            calls.append(("download", self.browser_backend))
+            if outcome == "accepted" or (
+                outcome == "fallback_accepted" and self.browser_backend == "cloakbrowser"
+            ):
+                raise RuntimeError("not_yet_published: Accepted Paper has no PDF")
+            if outcome in ("failure", "fallback_accepted"):
+                raise RuntimeError("HTTP 403")
+            return b"%PDF-1.7 downloaded"
+
+        def close(self):
+            pass
+
+    class Parser:
+        """Write a minimal result and record parser use."""
+
+        def __init__(self, _token):
+            pass
+
+        def parse_pdf(self, pdf_path, output_dir):
+            calls.append(("parse", pdf_path.parent.name))
+            (output_dir / "full.md").write_text("Full text")
+            return output_dir
+
+    def sleep(delay):
+        waits.append(delay)
+        clock[0] += delay
+
+    monkeypatch.setattr(phase_e2_module, "MINERU_OUTPUT_DIR", mineru_dir)
+    monkeypatch.setattr(phase_e2_module, "BROWSER_SESSION_DIR", tmp_path / "sessions")
+    monkeypatch.setattr(phase_e2_module, "BasePublisherScraper", Downloader)
+    monkeypatch.setattr(phase_e2_module, "MinerUParser", Parser)
+    monkeypatch.setitem(phase_e2_module.SCRAPER_MAP, "aps", (None, None, None))
+    monkeypatch.setattr(phase_e2_module.time, "sleep", sleep)
+    monkeypatch.setattr(phase_e2_module.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(CFG, "SKIP_PHASE_E2", False)
+    monkeypatch.setattr(CFG, "MINERU_TOKEN", "test")
+    monkeypatch.setattr(CFG, "BROWSER_PRIMARY_BACKEND", "camoufox")
+    monkeypatch.setattr(CFG, "BROWSER_FALLBACK_BACKEND", "cloakbrowser")
+    monkeypatch.setattr(CFG, "BROWSER_FALLBACK_ON_TASK_FAILURE", True)
+    monkeypatch.setattr(CFG, "FULLTEXT_DOWNLOAD_DELAY_MIN", 10)
+    monkeypatch.setattr(CFG, "FULLTEXT_DOWNLOAD_DELAY_MAX", 10)
+    if outcome == "accepted":
+        monkeypatch.setattr(
+            phase_e2_module, "resolve_candidates",
+            lambda _db, _paper: [
+                {"url": "https://example.test/first.pdf"},
+                {"url": "https://example.test/second.pdf"},
+            ],
+        )
+    caplog.set_level(logging.INFO)
+
+    phase_e2_module.phase_e2_mineru(db)
+
+    assert waits == ([] if outcome == "launch_failure" else [10])
+    statuses = dict(db.conn.execute("SELECT doi, mineru_parse_status FROM papers"))
+    assert statuses["10/x/local"] == "success"
+    expected = {"success": "success", "accepted": "skipped",
+                "fallback_accepted": "skipped", "failure": "failed",
+                "launch_failure": "failed"}[outcome]
+    assert statuses["10/x/first"] == statuses["10/x/second"] == expected
+    launches = [entry for entry in calls if entry[0] == "launch"]
+    downloads = [entry for entry in calls if entry[0] == "download"]
+    assert len(launches) == (1 if outcome in ("success", "accepted") else 2)
+    expected_downloads = 0 if outcome == "launch_failure" else (
+        2 if outcome in ("success", "accepted") else 3
+    )
+    assert len(downloads) == expected_downloads
+    if expected == "skipped":
+        assert "1 success, 0 failed, 2 skipped, 0 deferred" in caplog.text
+        assert not [record for record in caplog.records
+                    if record.name == "pipeline.phase_e2" and record.levelno >= logging.WARNING]
+        events = db.conn.execute("SELECT status FROM fulltext_download_events").fetchall()
+        assert [row[0] for row in events] == ["skipped", "skipped"]
+    elif outcome == "failure":
+        assert "PDF download failed" in caplog.text
+        assert "MinerU parsing failed" not in caplog.text

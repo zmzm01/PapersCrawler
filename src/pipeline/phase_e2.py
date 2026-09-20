@@ -13,7 +13,7 @@ from config import BROWSER_SESSION_DIR, CFG, MINERU_OUTPUT_DIR
 from db.database import FetchStatus
 from pipeline.base import SCRAPER_MAP, record_browser_event
 from processors.mineru_paper_parser import MinerUParser
-from sources.fulltext import resolve_candidates
+from sources.fulltext import is_probable_pdf_url, resolve_candidates
 from sources.publisher import BasePublisherScraper
 
 logger = logging.getLogger(__name__)
@@ -148,6 +148,70 @@ def _failure_kind(error):
     return "download_error"
 
 
+def _select_download_candidates(candidates, publisher_pdf_url, has_page_parser):
+    """Select candidates that are safe to pass to the PDF transport.
+
+    When a publisher scraper is available, its article page is the source of
+    truth for a missing PDF URL.  Landing-page-only candidates from Crossref
+    or OpenAlex must not be treated as direct PDF endpoints after that page
+    lookup fails.  A legacy or page-parsed ``publisher_pdf_url`` remains
+    authoritative even when its endpoint has an unusual URL shape.
+
+    Parameters
+    ----------
+    candidates : list of dict
+        Full-text candidates returned by ``resolve_candidates``.
+    publisher_pdf_url : str or None
+        PDF URL already present on the paper row or obtained from the page.
+    has_page_parser : bool
+        Whether E2 can use a concrete Publisher scraper to resolve the page.
+
+    Returns
+    -------
+    list of dict
+        Candidates suitable for the PDF download loop.
+    """
+    candidates = list(candidates or [])
+    if publisher_pdf_url or not has_page_parser:
+        return candidates
+    return [
+        candidate for candidate in candidates
+        if is_probable_pdf_url(candidate.get("url"))
+    ]
+
+
+def _save_e2_error_html(downloader, url, doi, operation):
+    """Best-effort save of the current page after an E2 access failure.
+
+    The snapshot is diagnostic only.  A missing or unavailable page must not
+    replace the original download/parse exception or interrupt other papers.
+
+    Parameters
+    ----------
+    downloader : BasePublisherScraper
+        Active E2 scraper or a compatible test double.
+    url : str
+        URL associated with the failed operation.
+    doi : str
+        DOI used to identify the failing paper in the filename.
+    operation : str
+        Short operation label such as ``pdf_download``.
+
+    Returns
+    -------
+    bool
+        Whether the scraper reported that an HTML snapshot was saved.
+    """
+    saver = getattr(downloader, "_save_error_html", None)
+    if not callable(saver):
+        return False
+    try:
+        return bool(saver(url, f"phaseE2_{operation}_{doi}"))
+    except Exception as error:
+        logger.warning("Could not save E2 HTML snapshot [%s]: %s", doi, error)
+        return False
+
+
 def _is_accepted_url(url):
     """Return whether a Publisher URL denotes an unpublished accepted paper."""
     return "/accepted/" in str(url or "").lower()
@@ -192,16 +256,16 @@ def phase_e2_mineru(db):
     # Reserve quota before launching any browser. Existing valid local PDFs
     # do not consume quota; failed network attempts do.
     reserved = []
+    skipped_count = 0
+    deferred_count = 0
     for paper in papers_with_pdf:
         candidates = resolve_candidates(db, paper)
         paper = dict(paper)
         paper["_pdf_candidates"] = candidates
-        if not paper.get("pdf_url") and candidates:
-            paper["pdf_url"] = candidates[0]["url"]
         safe_doi = paper["doi"].replace("/", "_").replace("\\", "_").replace("..", "_")
         local_pdf = MINERU_OUTPUT_DIR / safe_doi / "paper.pdf"
         if _is_valid_pdf_file(local_pdf):
-            reserved.append(dict(paper, _quota_reserved=False))
+            reserved.append(dict(paper, _quota_reserved=False, _local_pdf=True))
             continue
         # Papers without a URL may still obtain one through the delayed
         # publisher page resolver below.  Do not reserve quota yet.
@@ -211,6 +275,8 @@ def phase_e2_mineru(db):
                     paper["doi"], "not_yet_published: Accepted Paper",
                     FetchStatus.SKIPPED.value, str(datetime.now()),
                 )
+                skipped_count += 1
+                logger.info("Phase E2 skipped [%s]: not_yet_published", paper["doi"])
                 continue
             reserved.append(dict(paper, _quota_reserved=False))
             continue
@@ -220,11 +286,15 @@ def phase_e2_mineru(db):
                 CFG.FULLTEXT_DOWNLOAD_PUBLISHER_MAX):
             reserved.append(dict(paper, _quota_reserved=True))
         else:
+            deferred_count += 1
             logger.info("Phase E2 daily download quota exhausted: %s", paper["doi"])
 
     papers_with_pdf = reserved
     if not papers_with_pdf:
-        logger.info("Phase E2: no papers admitted by download quota")
+        logger.info(
+            "Phase E2 done: 0 success, 0 failed, %d skipped, %d deferred",
+            skipped_count, deferred_count,
+        )
         return
 
     parser = MinerUParser(CFG.MINERU_TOKEN)
@@ -233,15 +303,20 @@ def phase_e2_mineru(db):
     papers_by_publisher = {}
     for p in papers_with_pdf:
         publisher = p["publisher"] or "__unknown__"
-        papers_by_publisher.setdefault(publisher, []).append(dict(p))
+        papers_by_publisher.setdefault(
+            (publisher, bool(p.get("_local_pdf"))), [],
+        ).append(dict(p))
 
     success_count = 0
     failed_count = 0
 
-    for publisher, group in papers_by_publisher.items():
+    for (publisher, local_only), group in papers_by_publisher.items():
+        next_download_at = 0.0
+        downloader = None
         # 使用独立 session 目录，不碰 publisher 主缓存
         dl_dir = BROWSER_SESSION_DIR / "mineru_download" / publisher
-        dl_dir.mkdir(parents=True, exist_ok=True)
+        if not local_only:
+            dl_dir.mkdir(parents=True, exist_ok=True)
 
         # 从 SCRAPER_MAP 获取 scraper 类
         scraper_config = SCRAPER_MAP.get(publisher)
@@ -266,27 +341,28 @@ def phase_e2_mineru(db):
         # route as Phase C before it can discover or download a PDF.
         proxy = scraper_config[2] if scraper_config else None
 
-        logger.info(f"Phase E2: launching browser for '{publisher}' ({len(group)} papers)")
-        try:
-            downloader = _launch_downloader(
-                db, publisher, downloader_class, dl_dir, proxy,
-            )
-            logger.info(f"Phase E2: browser ready for '{publisher}'")
-        except Exception as e:
-            logger.error(f"Phase E2: browser launch failed for '{publisher}': {e}")
-            for paper in group:
-                db.update_mineru_error(
-                    paper["doi"], f"Browser launch failed: {e}"[:500],
-                    FetchStatus.FAILED.value, str(datetime.now()),
-                )
-                if paper.get("_quota_reserved"):
-                    db.finish_fulltext_download(paper["doi"], "failed", str(e)[:500])
-                failed_count += 1
+        if not local_only:
+            logger.info(f"Phase E2: launching browser for '{publisher}' ({len(group)} papers)")
             try:
-                downloader.close()
-            except Exception:
-                pass
-            continue
+                downloader = _launch_downloader(
+                    db, publisher, downloader_class, dl_dir, proxy,
+                )
+                logger.info(f"Phase E2: browser ready for '{publisher}'")
+            except Exception as e:
+                logger.error(f"Phase E2: browser launch failed for '{publisher}': {e}")
+                for paper in group:
+                    db.update_mineru_error(
+                        paper["doi"], f"Browser launch failed: {e}"[:500],
+                        FetchStatus.FAILED.value, str(datetime.now()),
+                    )
+                    if paper.get("_quota_reserved"):
+                        db.finish_fulltext_download(paper["doi"], "failed", str(e)[:500])
+                    failed_count += 1
+                try:
+                    downloader.close()
+                except Exception:
+                    pass
+                continue
 
         # ── 延迟页面访问：补齐 Phase C 跳过导致的缺失 pdf_url ──
         # 仅对启用了 skip_phase_c_if_crossref_abstract 的 publisher 执行：
@@ -300,7 +376,7 @@ def phase_e2_mineru(db):
                 .replace("..", "_")
                 / "paper.pdf"
             )
-        ] if has_parse else []
+        ] if has_parse and not local_only else []
         if lazy_pending:
             logger.info(
                 f"{publisher}: lazy page fetch for {len(lazy_pending)} papers"
@@ -339,6 +415,9 @@ def phase_e2_mineru(db):
                             f"Lazy fetch returned no pdf_url for {doi}"
                         )
                 except Exception as e:
+                    _save_e2_error_html(
+                        downloader, page_url, doi, "lazy_page_fetch",
+                    )
                     record_browser_event(
                         db,
                         "E2", publisher, doi, "lazy_page_fetch",
@@ -401,6 +480,10 @@ def phase_e2_mineru(db):
                                     retry_index=1,
                                 )
                             except Exception as fallback_error:
+                                _save_e2_error_html(
+                                    downloader, page_url, doi,
+                                    "lazy_page_fetch_fallback",
+                                )
                                 record_browser_event(
                                     db,
                                     "E2", publisher, doi, "lazy_page_fetch",
@@ -436,8 +519,12 @@ def phase_e2_mineru(db):
 
                 # A valid manually imported PDF is sufficient; only network
                 # downloads require a URL.
-                if not pdf_url and not local_pdf_is_valid:
-                    logger.warning(f"Phase E2: no pdf_url for {doi}, skipping")
+                candidates = paper.get("_pdf_candidates") or []
+                download_candidates = _select_download_candidates(
+                    candidates, pdf_url, has_parse,
+                )
+                if not pdf_url and not local_pdf_is_valid and not download_candidates:
+                    logger.warning("PDF download failed [%s]: no PDF URL", doi)
                     db.update_mineru_error(
                         doi, "No PDF URL available (lazy fetch failed or Phase C returned empty)",
                         FetchStatus.FAILED.value, timestamp,
@@ -452,10 +539,13 @@ def phase_e2_mineru(db):
                             doi, paper["publisher"],
                             CFG.FULLTEXT_DOWNLOAD_DAILY_MAX,
                             CFG.FULLTEXT_DOWNLOAD_PUBLISHER_MAX):
+                        deferred_count += 1
                         logger.info("Phase E2 daily download quota exhausted: %s", doi)
                         continue
                     paper["_quota_reserved"] = True
 
+                network_attempted = False
+                operation = "PDF download"
                 try:
                     # Reuse existing PDF if already downloaded and valid
                     if local_pdf_is_valid:
@@ -467,9 +557,13 @@ def phase_e2_mineru(db):
                         )
                         pdf_save_path.unlink()
                     if not pdf_save_path.exists():
+                        remaining_delay = next_download_at - time.monotonic()
+                        if remaining_delay > 0:
+                            time.sleep(remaining_delay)
+                        network_attempted = True
                         download_errors = []
                         pdf_bytes = None
-                        candidates = paper.get("_pdf_candidates") or [
+                        candidates = download_candidates or [
                             {"url": pdf_url, "source": "publisher"}
                         ]
                         for candidate in candidates:
@@ -499,6 +593,10 @@ def phase_e2_mineru(db):
                                 download_errors.append(
                                     f"{candidate_url}: invalid PDF content"
                                 )
+                                _save_e2_error_html(
+                                    downloader, candidate_url, doi,
+                                    "pdf_download",
+                                )
                                 record_browser_event(
                                     db, "E2", publisher, doi, "pdf_download",
                                     downloader.browser_backend, "failed",
@@ -511,6 +609,19 @@ def phase_e2_mineru(db):
                                     **_fallback_event_fields(downloader),
                                 )
                             except Exception as error:
+                                if _failure_kind(error) == "not_yet_published":
+                                    record_browser_event(
+                                        db, "E2", publisher, doi, "pdf_download",
+                                        downloader.browser_backend, "skipped",
+                                        failure_kind="not_yet_published",
+                                        error=format_error_for_record(error),
+                                        **_fallback_event_fields(downloader),
+                                    )
+                                    raise
+                                _save_e2_error_html(
+                                    downloader, candidate_url, doi,
+                                    "pdf_download",
+                                )
                                 record_browser_event(
                                     db,
                                     "E2", publisher, doi, "pdf_download",
@@ -587,7 +698,24 @@ def phase_e2_mineru(db):
                                             "fallback "
                                             f"{candidate_url}: invalid PDF content"
                                         )
+                                        _save_e2_error_html(
+                                            downloader, candidate_url, doi,
+                                            "pdf_download_fallback",
+                                        )
                                     except Exception as error:
+                                        if _failure_kind(error) == "not_yet_published":
+                                            record_browser_event(
+                                                db, "E2", publisher, doi, "pdf_download",
+                                                downloader.browser_backend, "skipped",
+                                                failure_kind="not_yet_published",
+                                                error=format_error_for_record(error),
+                                                **_fallback_event_fields(downloader),
+                                            )
+                                            raise
+                                        _save_e2_error_html(
+                                            downloader, candidate_url, doi,
+                                            "pdf_download_fallback",
+                                        )
                                         record_browser_event(
                                             db,
                                             "E2", publisher, doi,
@@ -614,6 +742,7 @@ def phase_e2_mineru(db):
                         logger.info(f"PDF saved ({len(pdf_bytes)} bytes): {pdf_save_path}")
                         del pdf_bytes  # 释放 PDF 原始字节，避免堆积在内存中
 
+                    operation = "MinerU parsing"
                     mineru_output_dir = parser.parse_pdf(
                         pdf_save_path, output_dir=mineru_output_dir,
                     )
@@ -644,8 +773,12 @@ def phase_e2_mineru(db):
                         raise RuntimeError("MinerU output missing full.md")
 
                 except Exception as e:
-                    logger.warning(f"MinerU failed [{doi}]: {e}")
                     failure_kind = _failure_kind(e)
+                    if failure_kind == "not_yet_published":
+                        skipped_count += 1
+                        logger.info("Phase E2 skipped [%s]: %s", doi, e)
+                    else:
+                        logger.warning("%s failed [%s]: %s", operation, doi, e)
                     terminal_status = (
                         FetchStatus.SKIPPED.value
                         if failure_kind == "not_yet_published"
@@ -673,19 +806,23 @@ def phase_e2_mineru(db):
                             format_error_for_record(e), diagnostics,
                         )
 
-                delay = random.uniform(
-                    CFG.FULLTEXT_DOWNLOAD_DELAY_MIN,
-                    CFG.FULLTEXT_DOWNLOAD_DELAY_MAX,
-                )
-                time.sleep(delay)
+                if network_attempted:
+                    next_download_at = time.monotonic() + random.uniform(
+                        CFG.FULLTEXT_DOWNLOAD_DELAY_MIN,
+                        CFG.FULLTEXT_DOWNLOAD_DELAY_MAX,
+                    )
 
         finally:
-            try:
-                downloader.close()
-            except Exception:
-                pass
+            if downloader is not None:
+                try:
+                    downloader.close()
+                except Exception:
+                    pass
 
     close_parser = getattr(parser, "close", None)
     if close_parser:
         close_parser()
-    logger.info(f"Phase E2 done: {success_count} success, {failed_count} failed")
+    logger.info(
+        "Phase E2 done: %d success, %d failed, %d skipped, %d deferred",
+        success_count, failed_count, skipped_count, deferred_count,
+    )

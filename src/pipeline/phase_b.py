@@ -39,7 +39,13 @@ def _fetch_openalex_fallbacks(db, fallback_tasks):
     """Fetch queued OpenAlex fallbacks concurrently, then merge serially."""
     if (not fallback_tasks or not CFG.OPENALEX_ENABLED
             or not hasattr(db, "update_openalex_metadata")):
+        if fallback_tasks:
+            logger.info(
+                "OpenAlex fallback unavailable: %d paper(s) remain unresolved",
+                len(fallback_tasks),
+            )
         return
+    counts = {"complete": 0, "incomplete": 0, "not_found": 0, "failed": 0}
     client = OpenAlexClient(
         api_key=CFG.OPENALEX_API_KEY,
         timeout=CFG.OPENALEX_TIMEOUT,
@@ -60,18 +66,38 @@ def _fetch_openalex_fallbacks(db, fallback_tasks):
                 db.update_openalex_status(
                     doi, FetchStatus.SUCCESS.value, None, timestamp,
                 )
+                if hasattr(db, "get_metadata_gaps"):
+                    missing = db.get_metadata_gaps(doi)
+                else:
+                    get_value = (metadata.get if isinstance(metadata, dict)
+                                 else lambda field: getattr(metadata, field, None))
+                    missing = [
+                        field for field in ("title", "authors", "published", "abstract")
+                        if not get_value(field)
+                    ]
+                counts["incomplete" if missing else "complete"] += 1
+                logger.info(
+                    "OpenAlex fallback [%s]: %s; missing fields: %s",
+                    doi, "incomplete" if missing else "complete",
+                    ", ".join(missing) or "none",
+                )
                 continue
             error = errors_by_doi.get(doi, RuntimeError("No OpenAlex result"))
             if isinstance(error, OpenAlexNotFoundError):
                 status = FetchStatus.SKIPPED.value
+                counts["not_found"] += 1
+                logger.info("OpenAlex fallback [%s]: no record", doi)
             else:
                 status = FetchStatus.FAILED.value
+                counts["failed"] += 1
                 logger.warning("OpenAlex fallback failed [%s]: %s", doi, error)
             db.update_openalex_status(
                 doi, status, format_error_for_record(error), timestamp,
             )
     except Exception as error:
         logger.exception("OpenAlex fallback batch failed")
+        counts = {"complete": 0, "incomplete": 0, "not_found": 0,
+                  "failed": len(fallback_tasks)}
         for doi, timestamp in fallback_tasks:
             db.update_openalex_status(
                 doi, FetchStatus.FAILED.value,
@@ -79,6 +105,10 @@ def _fetch_openalex_fallbacks(db, fallback_tasks):
             )
     finally:
         client.close()
+    logger.info(
+        "OpenAlex fallback done: %d complete, %d incomplete, %d not found, %d failed",
+        counts["complete"], counts["incomplete"], counts["not_found"], counts["failed"],
+    )
 
 
 def phase_b_crossref(db):
@@ -196,4 +226,7 @@ def phase_b_crossref(db):
     close_client = getattr(crClient, "close", None)
     if close_client:
         close_client()
-    logger.info("Phase B done")
+    logger.info(
+        "Phase B done: %d processed, %d OpenAlex fallback queued",
+        len(paper_tasks), len(openalex_fallback_tasks),
+    )

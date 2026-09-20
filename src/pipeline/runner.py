@@ -210,9 +210,23 @@ def run_phases(phase_list=None, force=False, mode="custom"):
         try:
             result.metrics = db.get_run_metrics(started_at)
             item_errors = result.metrics.get("error_samples", [])
-            if item_errors:
-                result.errors.append(
-                    f"{len(item_errors)} item-level error(s) recorded"
+            failure_counts = result.metrics.get("failure_counts")
+            if failure_counts is None:
+                failure_counts = {}
+                for item in item_errors:
+                    stage = item.get("stage", "unknown")
+                    failure_counts[stage] = failure_counts.get(stage, 0) + 1
+            for stage, count in failure_counts.items():
+                if not count:
+                    continue
+                summary = f"Phase {stage}: {count} item-level failure(s)"
+                result.errors.append(summary)
+                logger.info("Run recorded failures: %s", summary)
+            for item in item_errors:
+                logger.info(
+                    "Run failure sample: phase=%s source=%s doi=%s error=%s",
+                    item.get("stage"), item.get("source", "unknown"),
+                    item.get("doi", "unknown"), item.get("message"),
                 )
         except Exception as error:
             logger.error("Could not collect run metrics", exc_info=True)
@@ -229,6 +243,8 @@ def run_phases(phase_list=None, force=False, mode="custom"):
             db.close()
         result.finished_at = datetime.now()
     logger.info("Pipeline finished with status: %s", result.status)
+    if result.errors:
+        logger.info("Pipeline status reasons: %s", "; ".join(result.errors))
     return result
 
  

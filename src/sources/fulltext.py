@@ -4,6 +4,47 @@ This module deliberately resolves URLs only.  It never downloads OpenAlex's
 hosted content, and leaves transport/authentication to the publisher layer.
 """
 
+from urllib.parse import parse_qs, unquote, urlsplit
+
+
+def is_probable_pdf_url(url):
+    """Return whether a URL has the shape of a direct PDF endpoint.
+
+    Publisher metadata APIs frequently expose an article landing page when a
+    direct PDF URL is unavailable.  This conservative check is used by E2 to
+    distinguish those landing pages from candidates that can be downloaded as
+    PDF bytes.  It intentionally does not perform network access.
+
+    Parameters
+    ----------
+    url : str
+        Candidate URL to classify.
+
+    Returns
+    -------
+    bool
+        ``True`` when the path or query strongly indicates a PDF download.
+    """
+    if not url:
+        return False
+    parsed = urlsplit(str(url))
+    path = unquote(parsed.path or "").lower()
+    query = parse_qs(parsed.query or "", keep_blank_values=True)
+    normalized_query = {
+        key.lower(): [value.lower() for value in values]
+        for key, values in query.items()
+    }
+    return (
+        path.endswith(".pdf")
+        or ".pdf/" in path
+        or "/pdf/" in path
+        or "article-pdf" in path
+        or any(
+            value in {"true", "1", "yes"}
+            for value in normalized_query.get("download", [])
+        )
+    )
+
 
 def resolve_candidates(db, paper):
     """Return deduplicated full-text candidates for a paper.

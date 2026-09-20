@@ -89,3 +89,29 @@ def test_force_runs_configured_skipped_phases_and_restores_flags(tmp_path, monke
     assert all(mock.called for mock in phase_mocks.values())
     assert result.status == "partial"
     assert runner.CFG.SKIP_PHASE_H is True
+
+
+def test_runner_explains_exact_failure_counts(tmp_path, monkeypatch, caplog):
+    """Runner uses complete counts instead of the bounded sample length."""
+    import logging
+
+    database = Mock()
+    database.get_run_metrics.return_value = {
+        "failure_counts": {"E2": 25, "B": 0},
+        "error_samples": [{"stage": "E2", "source": "mineru_parse",
+                           "doi": "10/test", "message": "timeout"}],
+    }
+    monkeypatch.setattr(runner, "load_publishers", lambda: [])
+    monkeypatch.setattr(runner, "load_keywords", lambda: {})
+    monkeypatch.setattr(runner, "DatabaseClient", lambda _path: database)
+    monkeypatch.setattr(runner, "phase_e2_mineru", Mock())
+    for attribute in ("REPORT_DIR", "AUTO_REPORT_DIR", "USER_REPORT_DIR"):
+        monkeypatch.setattr(runner, attribute, tmp_path / attribute)
+    caplog.set_level(logging.INFO)
+    result = runner.run_phases(["E2"], force=True)
+    assert result.status == "partial"
+    assert result.errors == ["Phase E2: 25 item-level failure(s)"]
+    assert "doi=10/test" in caplog.text
+    assert "Pipeline status reasons: Phase E2: 25" in caplog.text
+    database.get_run_metrics.return_value = {"failure_counts": {"E2": 0}, "error_samples": []}
+    assert runner.run_phases(["E2"], force=True).status == "success"

@@ -18,6 +18,8 @@ MinerU PDF 论文解析模块
     parser.parse_pdf("paper.pdf", output_dir="./my_result/")
 """
 
+import hashlib
+import json
 import logging
 import os
 import stat
@@ -40,13 +42,17 @@ MAX_RESULT_FILES = 5000                     # 解压成员数量上限
 MAX_RESULT_UNCOMPRESSED_BYTES = 1024 * 1024 * 1024  # 解压总量上限（1 GiB）
 
 
+class _TerminalBatchError(RuntimeError):
+    """远程任务已明确失败或不存在，可以在后续调用重新提交。"""
+
+
 class MinerUParser:
     """
     MinerU 论文解析器。
     封装了 batch file upload 全流程：申请上传地址 -> 上传文件 -> 轮询结果 -> 下载 zip 并完整解压。
     """
 
-    def _request_with_retry(self, method, url, **kwargs):
+    def _request_with_retry(self, method, url, *, deadline=None, **kwargs):
         """带重试的 HTTP 请求封装。
 
         Parameters
@@ -55,6 +61,8 @@ class MinerUParser:
             HTTP 方法名 ('get', 'post', 'put').
         url : str
             请求 URL.
+        deadline : float, optional
+            time.monotonic() 截止时间，重试和退避共享此预算。
         **kwargs
             传递给 requests.Session.request 的额外参数.
 
@@ -62,10 +70,17 @@ class MinerUParser:
         -------
         requests.Response
         """
+        kwargs.setdefault("timeout", (10, 60))
         last_error = None
         for attempt in range(MAX_RETRIES):
+            request_kwargs = dict(kwargs)
+            if deadline is not None:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise TimeoutError("MinerU polling request budget exhausted")
+                request_kwargs["timeout"] = (min(10, remaining), min(60, remaining))
             try:
-                resp = self._session.request(method, url, **kwargs)
+                resp = self._session.request(method, url, **request_kwargs)
                 resp.raise_for_status()
                 return resp
             except requests.RequestException as e:
@@ -74,7 +89,15 @@ class MinerUParser:
                     logger.debug(f"MinerU HTTP {method} {url[:60]} 失败 "
                                  f"(attempt {attempt+1}/{MAX_RETRIES}), "
                                  f"{2**attempt}s 后重试: {e}")
-                    time.sleep(2 ** attempt)
+                    delay = 2 ** attempt
+                    if deadline is not None:
+                        remaining = deadline - time.monotonic()
+                        if remaining <= 0:
+                            raise TimeoutError(
+                                "MinerU polling request budget exhausted"
+                            ) from e
+                        delay = min(delay, remaining)
+                    time.sleep(delay)
         raise last_error
 
     def __init__(self, token):
@@ -110,6 +133,9 @@ class MinerUParser:
     def parse_pdf(self, pdf_path, output_dir=None):
         """
         解析单个 PDF 论文文件，下载结果 zip 并完整解压到指定目录。
+
+        上传成功后保存 .mineru-task.json；超时或暂时故障保留记录供下次
+        续查。内容或文件名变更、远端确认任务终止时才提交新任务。
 
         解压后的目录结构:
             output_dir/
@@ -149,28 +175,86 @@ class MinerUParser:
 
         output_dir.mkdir(parents=True, exist_ok=True)
 
-        # ---- 步骤 1: 申请批量上传地址 ----
-        logger.info(f"[1/4] 请求上传地址: {pdf_path.name}")
-        batch_id, file_urls = self._create_batch(pdf_path.name)
-
-        # ---- 步骤 2: 上传 PDF 文件 ----
-        file_size = pdf_path.stat().st_size
-        logger.info(f"[2/4] 上传文件 ({file_size} 字节)...")
-        self._upload_file(file_urls[0], pdf_path)
-
-        # ---- 步骤 3: 轮询等待解析完成 ----
-        logger.info(f"[3/4] 等待解析完成 (batch_id={batch_id})...")
-        zip_url = self._poll_batch(batch_id, pdf_path.name)
+        task_path = output_dir / ".mineru-task.json"
+        with pdf_path.open("rb") as stream:
+            fingerprint = hashlib.file_digest(stream, "sha256").hexdigest()
+        task = self._read_task(task_path, fingerprint, pdf_path.name)
+        if task:
+            logger.info("MinerU 续查已有任务 (batch_id=%s)", task["batch_id"])
+            try:
+                zip_url = self._poll_batch(task["batch_id"], pdf_path.name)
+            except _TerminalBatchError as error:
+                logger.info("MinerU 旧任务已失效，重新提交: %s", error)
+                task_path.unlink(missing_ok=True)
+                task = None
+        if not task:
+            logger.info("[1/4] 请求上传地址: %s", pdf_path.name)
+            batch_id, file_urls = self._create_batch(pdf_path.name)
+            logger.info("[2/4] 上传文件 (%d 字节)...", pdf_path.stat().st_size)
+            self._upload_file(file_urls[0], pdf_path)
+            self._save_task(task_path, {
+                "batch_id": batch_id, "sha256": fingerprint,
+                "filename": pdf_path.name,
+            })
+            logger.info("[3/4] 等待解析完成 (batch_id=%s)...", batch_id)
+            try:
+                zip_url = self._poll_batch(batch_id, pdf_path.name)
+            except _TerminalBatchError:
+                task_path.unlink(missing_ok=True)
+                raise
 
         # ---- 步骤 4: 下载结果 zip 并完整解压 ----
         logger.info(f"[4/4] 下载结果并解压到 {output_dir} ...")
         self._download_and_extract(zip_url, output_dir)
 
         markdown_path = output_dir / "full.md"
+        if not markdown_path.is_file():
+            raise RuntimeError("MinerU output missing full.md")
+        task_path.unlink(missing_ok=True)
         logger.info(f"MinerU 完成! Markdown: {markdown_path}")
         return output_dir
 
     # ---------- 内部方法 ----------
+
+    @staticmethod
+    def _read_task(task_path, fingerprint, filename):
+        """读取与当前 PDF 匹配的续查任务，不保存凭据或签名 URL。"""
+        try:
+            task = json.loads(task_path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return None
+        except (ValueError, OSError) as error:
+            raise RuntimeError(f"无法读取 MinerU 续查记录: {task_path}") from error
+        if not isinstance(task, dict) or not isinstance(task.get("batch_id"), str):
+            raise RuntimeError(f"无效 MinerU 续查记录: {task_path}")
+        if (not task["batch_id"]
+                or not isinstance(task.get("filename"), str)
+                or not task["filename"]
+                or not isinstance(task.get("sha256"), str)
+                or len(task["sha256"]) != 64):
+            raise RuntimeError(f"无效 MinerU 续查记录: {task_path}")
+        if task.get("sha256") == fingerprint and task.get("filename") == filename:
+            return task
+        logger.info("PDF 内容或文件名已变更，将提交新 MinerU 任务")
+        return None
+
+    @staticmethod
+    def _save_task(task_path, task):
+        """原子保存任务信息，避免中断产生半写入 JSON。"""
+        temporary_path = None
+        try:
+            with tempfile.NamedTemporaryFile(
+                mode="w", encoding="utf-8", dir=task_path.parent,
+                prefix=".mineru-task-", suffix=".tmp", delete=False,
+            ) as stream:
+                temporary_path = Path(stream.name)
+                json.dump(task, stream, ensure_ascii=False)
+                stream.flush()
+                os.fsync(stream.fileno())
+            temporary_path.replace(task_path)
+        finally:
+            if temporary_path is not None:
+                temporary_path.unlink(missing_ok=True)
 
     def _create_batch(self, filename):
         """
@@ -235,7 +319,7 @@ class MinerUParser:
         last_error = None
         for attempt in range(MAX_RETRIES):
             try:
-                resp = requests.put(upload_url, data=data)
+                resp = requests.put(upload_url, data=data, timeout=(10, 120))
                 if resp.status_code in (200, 201):
                     return
                 raise RuntimeError(f"文件上传失败: HTTP {resp.status_code}")
@@ -277,12 +361,16 @@ class MinerUParser:
             str: 结果 zip 包的 URL。
         """
         url = f"{BASE_URL}/extract-results/batch/{batch_id}"
-        start = time.time()
+        start = time.monotonic()
 
-        while time.time() - start < POLL_TIMEOUT:
-            resp = self._request_with_retry("get", url)
+        while time.monotonic() - start < POLL_TIMEOUT:
+            resp = self._request_with_retry(
+                "get", url, deadline=start + POLL_TIMEOUT,
+            )
             result = resp.json()
 
+            if str(result["code"]) == "-60012":
+                raise _TerminalBatchError("MinerU task not found (code=-60012)")
             if result["code"] != 0:
                 raise RuntimeError(f"查询任务状态失败: {result.get('msg')}")
 
@@ -290,7 +378,7 @@ class MinerUParser:
             for item in extract_results:
                 if item.get("file_name") == filename:
                     state = item["state"]
-                    elapsed = int(time.time() - start)
+                    elapsed = int(time.monotonic() - start)
 
                     if state == "done":
                         logger.debug(f"[{elapsed}s] MinerU 解析完成")
@@ -299,7 +387,7 @@ class MinerUParser:
                     if state == "failed":
                         err_code = item.get("err_code", "")
                         err_msg = item.get("err_msg", "未知错误")
-                        raise RuntimeError(f"解析失败 (code={err_code}): {err_msg}")
+                        raise _TerminalBatchError(f"解析失败 (code={err_code}): {err_msg}")
 
                     # 打印进度信息
                     progress = item.get("extract_progress", {})
@@ -309,9 +397,11 @@ class MinerUParser:
                     logger.debug(f"[{elapsed}s] MinerU 状态: {state}{pages_info}")
                     break
 
-            time.sleep(POLL_INTERVAL)
+            remaining = POLL_TIMEOUT - (time.monotonic() - start)
+            if remaining > 0:
+                time.sleep(min(POLL_INTERVAL, remaining))
 
-        raise TimeoutError(f"轮询超时 ({POLL_TIMEOUT}s)，请手动查询 batch_id={batch_id}")
+        raise TimeoutError(f"轮询超时 ({POLL_TIMEOUT}s)，下次运行将续查 batch_id={batch_id}")
 
     def _download_and_extract(self, zip_url, output_dir):
         """

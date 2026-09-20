@@ -102,10 +102,10 @@ def test_summary_is_compact_fenced_and_redacted():
     assert "`E` 标题与摘要初筛" in message
     assert "`E3` 正文终审" in message
     assert "`F` 结构化总结" in message
-    assert "❌ **E3 LLM失败** · `2` 条" in message
-    assert "❌ **C 抓取失败** · `1` 条" in message
+    assert "❌ **E3 阶段异常**" in message
+    assert "- C 示例" in message
     assert "```\nLLM token [redacted] leaked\n```" in message
-    assert "```\nGET [URL] failed\n```" in message
+    assert "10.1234/c: GET [URL] failed" in message
     assert "> **示例**" not in message
     assert "[redacted]" in message
     assert "sk-secret" not in message
@@ -138,8 +138,8 @@ def test_summary_reports_warning_type_and_failure_streak(tmp_path):
     ]
     message = format_pipeline_summary(result, log_dir=tmp_path)
 
-    assert "**问题与错误**" in message
-    assert "❌ **C 抓取失败** · `2` 条" in message
+    assert "**运行期诊断日志（非失败项数）**" in message
+    assert "❌ **C 抓取相关日志** · `1` 条" in message
     assert "⚠️ **F 其他提示** · `1` 条" in message
     assert "**连续失败提醒**" in message
     assert "```\nPublisher request failed after retry\n```" in message
@@ -167,8 +167,8 @@ def test_summary_classifies_phase_e_and_reads_cross_midnight_logs(tmp_path):
 
     message = format_pipeline_summary(result, log_dir=tmp_path)
 
-    assert "❌ **E LLM失败** · `1` 条" in message
-    assert "❌ **F LLM失败** · `1` 条" in message
+    assert "❌ **E LLM相关日志** · `1` 条" in message
+    assert "❌ **F LLM相关日志** · `1` 条" in message
 
 
 def test_summary_starts_with_success_icon_without_body_title():
@@ -217,3 +217,53 @@ def test_metrics_are_limited_to_current_run(tmp_path):
     assert metrics["final_relevance"]["category_counts"] == {"A": 0, "B": 1, "C": 0, "D": 0}
     assert metrics["summary"]["status_counts"]["success"] == 1
     db.close()
+
+
+def test_metrics_count_failures_not_skip_reasons_or_sample_limit(tmp_path):
+    """Expected skips and stale messages do not make a run partial."""
+    with DatabaseClient(tmp_path / "metrics-status.db") as db:
+        db.init_db_papers()
+        timestamp = "2026-09-19 12:00:00"
+        for index in range(25):
+            doi = f"10/test-{index}"
+            db.insert_rss_basicinfo(doi, "Title", "http://page", "J", "aps", "2026")
+            db.update_mineru_error(doi, "download failed", "failed", timestamp)
+        for status in ("skipped", "success", "pending"):
+            doi = f"10/{status}"
+            db.insert_rss_basicinfo(doi, "Title", "http://page", "J", "aps", "2026")
+            db.update_mineru_error(doi, "not_yet_published or stale reason", status, timestamp)
+        db.update_openalex_status("10/success", "failed", "service offline", timestamp)
+        metrics = db.get_run_metrics("2026-09-19 11:00:00")
+        assert metrics["failure_counts"]["E2"] == 25
+        assert metrics["failure_counts"]["B"] == 1
+        assert len([item for item in metrics["error_samples"] if item["stage"] == "E2"]) == 20
+        assert not any("stale reason" in item["message"] for item in metrics["error_samples"])
+
+
+def test_failure_counts_are_not_added_to_samples_or_retry_logs(tmp_path):
+    """Full database counts remain independent of sampled and repeated logs."""
+    result = _result()
+    result.metrics["failure_counts"] = {"C": 25, "E2": 0}
+    (tmp_path / "PaperCrawler-2026-08-18.log").write_text(
+        "2026-08-18 02:10:00 [WARNING] pipeline.phase_c: retry failed\n" * 5,
+        encoding="utf-8",
+    )
+    message = format_pipeline_summary(result, log_dir=tmp_path)
+    assert "❌ **C** · `25` 项" in message
+    assert "**C 抓取相关日志** · `5` 条" in message
+    assert "完整失败计数不可用" not in message
+    assert "`26` 项" not in message
+
+
+def test_log_window_includes_start_second_and_rotated_files(tmp_path):
+    """Second-resolution logs at run start survive microsecond timestamps."""
+    result = _result()
+    result.started_at = result.started_at.replace(microsecond=500000)
+    (tmp_path / "PaperCrawler-2026-08-18.log.1").write_text(
+        "2026-08-18 02:00:00 [WARNING] pipeline.phase_e: request failed\n"
+        "2026-08-18 01:59:59 [WARNING] pipeline.phase_e: old failure\n",
+        encoding="utf-8",
+    )
+    message = format_pipeline_summary(result, log_dir=tmp_path)
+    assert "**E LLM相关日志** · `1` 条" in message
+    assert "old failure" not in message

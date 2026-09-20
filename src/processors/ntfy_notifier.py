@@ -215,7 +215,7 @@ def _current_log_events(result, log_dir: Path | None) -> list[dict[str, str]]:
     """Collect warning/error records belonging to the current run."""
     events: list[dict[str, str]] = []
     if log_dir is not None:
-        start = result.started_at
+        start = result.started_at.replace(microsecond=0)
         end = result.finished_at
         log_date = start.date()
         while log_date <= end.date():
@@ -228,22 +228,6 @@ def _current_log_events(result, log_dir: Path | None) -> list[dict[str, str]]:
                         events.append(event)
             log_date += timedelta(days=1)
 
-    for phase in result.phase_results:
-        if phase.status == "failed":
-            events.append({
-                "level": "ERROR",
-                "logger": f"pipeline.phase_{phase.name.lower()}",
-                "message": phase.error or "phase failed",
-            })
-    for sample in result.metrics.get("error_samples", []):
-        event = {
-            "level": "ERROR",
-            "logger": f"pipeline.phase_{sample.get('stage', 'unknown').lower()}",
-            "message": sample.get("message", "database error"),
-        }
-        if sample.get("doi"):
-            event["doi"] = sample["doi"]
-        events.append(event)
     return events
 
 
@@ -386,25 +370,52 @@ def format_pipeline_summary(
         f"- `F` 结构化总结：处理状态 {_format_status_counts(summary)}",
     ])
 
+    lines.extend(["", "**最终失败项**"])
+    failure_counts = metrics.get("failure_counts")
+    if failure_counts is None:
+        lines.append("- 完整失败计数不可用；以下仅为错误样本。")
+    elif any(failure_counts.values()):
+        for stage, count in failure_counts.items():
+            if count:
+                lines.append(f"- ❌ **{stage}** · `{count}` 项")
+    else:
+        lines.append("- ✅ 无最终失败项")
+    examples = {}
+    for sample in metrics.get("error_samples", []):
+        examples.setdefault(sample.get("stage", "unknown"), sample)
+    for stage, sample in list(examples.items())[:4]:
+        example = _compact_message(_redact(
+            f"{sample.get('doi', '')}: {sample.get('message', '')}", token
+        ), 120)
+        lines.extend([f"- {stage} 示例", _format_error_log(example)])
+    for phase in result.phase_results:
+        if phase.status == "failed":
+            lines.extend([
+                f"- ❌ **{phase.name} 阶段异常**",
+                _format_error_log(_compact_message(
+                    _redact(phase.error or "phase failed", token), 120
+                )),
+            ])
+
     if category_counts:
-        lines.extend(["", "**问题与错误**"])
-        for category, count in category_counts.most_common(6):
+        lines.extend(["", "**运行期诊断日志（非失败项数）**"])
+        for category, count in category_counts.most_common(3):
             issue_icon = "❌" if category_actionable.get(category) else "⚠️"
             example = _compact_message(
                 _redact(category_examples[category], token), 180
             )
             lines.extend([
                 "",
-                f"{issue_icon} **{category}** · `{count}` 条",
+                f"{issue_icon} **{category.replace('失败', '相关日志')}** · `{count}` 条",
                 _format_error_log(example),
             ])
-        omitted = len(category_counts) - min(len(category_counts), 6)
+        omitted = len(category_counts) - min(len(category_counts), 3)
         if omitted:
             lines.extend(["", f"> 其余 `{omitted}` 类问题已省略。"])
     else:
         lines.extend([
             "",
-            "**问题与错误**",
+            "**运行期诊断日志（非失败项数）**",
             "",
             "✅ 本次运行没有记录到 WARNING 或 ERROR。",
         ])
@@ -424,7 +435,7 @@ def format_pipeline_summary(
     ):
         lines.extend([
             "",
-            "详细日志：`python tools/log_report.py`",
+            "详细日志：`.venv/bin/python tools/log_report.py`",
         ])
 
     return truncate_utf8("\n".join(lines))

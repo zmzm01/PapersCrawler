@@ -93,8 +93,7 @@ def test_mineru_batch_poll_and_zip_extract(tmp_path, monkeypatch):
     parser._request_with_retry = lambda *args, **kwargs: type(
         "Response", (), {"json": lambda self: next(states)}
     )()
-    times = iter([0.0, 0.0, 0.1, 0.1, 0.1])
-    fake_clock = SimpleNamespace(time=lambda: next(times), sleep=lambda _delay: None)
+    fake_clock = SimpleNamespace(monotonic=lambda: 0.0, sleep=lambda _delay: None)
     monkeypatch.setattr(mineru, "time", fake_clock)
     assert parser._poll_batch("batch", "paper.pdf") == "https://zip"
 
@@ -114,7 +113,7 @@ def test_mineru_batch_poll_and_zip_extract(tmp_path, monkeypatch):
     parser._request_with_retry = lambda *args, **kwargs: type(
         "Response", (), {"json": lambda self: failed}
     )()
-    fake_clock.time = lambda: 0.0
+    fake_clock.monotonic = lambda: 0.0
     with pytest.raises(RuntimeError, match="bad pdf"):
         parser._poll_batch("batch", "paper.pdf")
 
@@ -178,3 +177,114 @@ def test_mineru_rejects_oversized_result_archive(tmp_path, monkeypatch):
     with pytest.raises(RuntimeError, match="extraction size limit"):
         parser._download_and_extract("https://zip", tmp_path / "extract")
     parser.close()
+
+
+@pytest.mark.parametrize("failure", [TimeoutError("poll timeout"), requests.ConnectionError("offline")])
+def test_parse_resumes_uploaded_task_after_transient_error(tmp_path, failure):
+    """A later parser instance resumes the same batch without uploading again."""
+    from unittest.mock import Mock
+    import json
+
+    pdf = tmp_path / "paper.pdf"
+    pdf.write_bytes(b"%PDF-1.7 original")
+    output = tmp_path / "out"
+    with mineru.MinerUParser("token") as parser:
+        parser._create_batch = Mock(return_value=("old-batch", ["upload"]))
+        parser._upload_file = Mock()
+        parser._poll_batch = Mock(side_effect=failure)
+        with pytest.raises(type(failure)):
+            parser.parse_pdf(pdf, output)
+    task_path = output / ".mineru-task.json"
+    assert json.loads(task_path.read_text())["batch_id"] == "old-batch"
+    assert "token" not in task_path.read_text()
+    with mineru.MinerUParser("token") as resumed:
+        resumed._create_batch = Mock(side_effect=AssertionError("duplicate task"))
+        resumed._upload_file = Mock(side_effect=AssertionError("duplicate upload"))
+        resumed._poll_batch = Mock(return_value="zip")
+        resumed._download_and_extract = lambda _url, directory: (
+            directory / "full.md"
+        ).write_text("full")
+        assert resumed.parse_pdf(pdf, output) == output
+        resumed._poll_batch.assert_called_once_with("old-batch", "paper.pdf")
+    assert not task_path.exists()
+
+
+@pytest.mark.parametrize("scenario", ["failed", "changed", "download_error", "auth_error"])
+def test_resumption_replacement_policy(tmp_path, scenario):
+    """Only changed input or confirmed terminal tasks allow a new upload."""
+    import hashlib
+    from unittest.mock import Mock
+
+    pdf = tmp_path / "paper.pdf"
+    pdf.write_bytes(b"%PDF-1.7")
+    output = tmp_path / "out"
+    output.mkdir()
+    task_path = output / ".mineru-task.json"
+    with mineru.MinerUParser("token") as parser:
+        parser._save_task(task_path, {
+            "batch_id": "old", "filename": pdf.name,
+            "sha256": hashlib.sha256(pdf.read_bytes()).hexdigest(),
+        })
+        parser._create_batch = Mock(return_value=("new", ["upload"]))
+        parser._upload_file = Mock()
+        parser._download_and_extract = lambda _url, directory: (
+            directory / "full.md"
+        ).write_text("full")
+        if scenario == "failed":
+            parser._poll_batch = Mock(side_effect=[mineru._TerminalBatchError("failed"), "zip"])
+        elif scenario == "changed":
+            pdf.write_bytes(b"%PDF-1.7 changed")
+            parser._poll_batch = Mock(return_value="zip")
+        elif scenario == "auth_error":
+            parser._poll_batch = Mock(side_effect=RuntimeError("no permission"))
+        else:
+            parser._poll_batch = Mock(return_value="zip")
+            parser._download_and_extract = Mock(side_effect=requests.ConnectionError("zip offline"))
+        if scenario in ("failed", "changed"):
+            parser.parse_pdf(pdf, output)
+            parser._create_batch.assert_called_once()
+            parser._upload_file.assert_called_once()
+            assert not task_path.exists()
+        else:
+            with pytest.raises((RuntimeError, requests.ConnectionError)):
+                parser.parse_pdf(pdf, output)
+            parser._create_batch.assert_not_called()
+            parser._upload_file.assert_not_called()
+            assert task_path.exists()
+
+
+@pytest.mark.parametrize("code,terminal", [(-60012, True), (-60013, False), (503, False)])
+def test_poll_classifies_only_confirmed_missing_tasks(code, terminal):
+    """Permission and service errors must not trigger a duplicate submission."""
+    with mineru.MinerUParser("token") as parser:
+        parser._request_with_retry = lambda *_args, **_kwargs: SimpleNamespace(
+            json=lambda: {"code": code, "msg": "error"},
+        )
+        with pytest.raises(RuntimeError) as caught:
+            parser._poll_batch("batch", "paper.pdf")
+        assert isinstance(caught.value, mineru._TerminalBatchError) is terminal
+
+
+def test_poll_budget_includes_http_retries(monkeypatch):
+    """A stalled polling request cannot restart its timeout for every retry."""
+    elapsed = [0.0]
+    calls = []
+
+    def sleep(delay):
+        elapsed[0] += delay
+
+    def request(*_args, **kwargs):
+        calls.append(kwargs["timeout"])
+        elapsed[0] += kwargs["timeout"][1]
+        raise requests.Timeout("slow")
+
+    monkeypatch.setattr(mineru, "time", SimpleNamespace(
+        monotonic=lambda: elapsed[0], sleep=sleep,
+    ))
+    monkeypatch.setattr(mineru, "POLL_TIMEOUT", 5)
+    with mineru.MinerUParser("token") as parser:
+        monkeypatch.setattr(parser._session, "request", request)
+        with pytest.raises(TimeoutError):
+            parser._poll_batch("batch", "paper.pdf")
+    assert elapsed[0] == 5
+    assert calls == [(5, 5)]

@@ -4,10 +4,11 @@ import json
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
 import requests
 
 from db.database import DatabaseClient
-from sources.fulltext import resolve_candidates
+from sources.fulltext import is_probable_pdf_url, resolve_candidates
 from sources.openalex import OpenAlexClient, OpenAlexNotFoundError
 
 
@@ -120,3 +121,57 @@ def test_fulltext_candidates_prefer_crossref_then_openalex(tmp_path):
     assert [item["source"] for item in resolve_candidates(db, paper)] == [
         "crossref", "openalex", "publisher",
     ]
+
+
+@pytest.mark.parametrize(
+    "url, expected",
+    [
+        ("https://www.nature.com/articles/s41467-026-77754-z", False),
+        ("https://www.nature.com/articles/s41467-026-77754-z_reference.pdf", True),
+        ("https://www.cambridge.org/content/view/x.pdf/div-title", True),
+        ("https://www.science.org/doi/pdf/10.1126/test?download=true", True),
+        ("https://doi.org/10.1038/s41467-026-77754-z", False),
+    ],
+)
+def test_probable_pdf_url_distinguishes_landing_pages(url, expected):
+    """Direct PDF endpoints are separated from article and DOI landing URLs."""
+    assert is_probable_pdf_url(url) is expected
+
+
+def test_fallback_logs_merged_metadata_quality(tmp_path, monkeypatch, caplog):
+    """Fallback diagnostics distinguish complete, incomplete and unavailable data."""
+    import logging
+    from unittest.mock import Mock
+    import pipeline.phase_b as phase_b
+
+    with DatabaseClient(tmp_path / "fallback.db") as db:
+        db.init_db_papers()
+        for name in ("complete", "incomplete", "missing", "failed"):
+            db.insert_rss_basicinfo(f"10/{name}", "RSS title", "http://page", "J", "aps", "2026")
+        timestamp = "2026-09-19 12:00:00"
+        db.update_error_message(
+            "10/complete", "cr_metadata_fetched_status", "failed",
+            "cr_metadata_fetched_error", "Crossref missing",
+            "cr_metadata_fetched_date", timestamp,
+        )
+        client = Mock()
+        client.fetch_many.return_value = ({
+            "10/complete": {"authors": [{"name": "Alice"}], "published": "2026-09-19", "abstract": "Full abstract"},
+            "10/incomplete": {"authors": [{"name": "Bob"}]},
+        }, {"10/missing": OpenAlexNotFoundError("not found"),
+            "10/failed": requests.ConnectionError("offline")})
+        monkeypatch.setattr(phase_b, "OpenAlexClient", lambda **_kwargs: client)
+        monkeypatch.setattr(phase_b.CFG, "OPENALEX_ENABLED", True)
+        caplog.set_level(logging.INFO)
+        phase_b._fetch_openalex_fallbacks(db, [
+            (f"10/{name}", timestamp)
+            for name in ("complete", "incomplete", "missing", "failed")
+        ])
+        assert db.get_metadata_gaps("10/complete") == []
+        assert db.get_metadata_gaps("10/incomplete") == ["published", "abstract"]
+        assert "1 complete, 1 incomplete, 1 not found, 1 failed" in caplog.text
+        assert "missing fields: published, abstract" in caplog.text
+        assert db.conn.execute(
+            "SELECT cr_metadata_fetched_status FROM papers WHERE doi='10/complete'"
+        ).fetchone()[0] == "failed"
+        client.close.assert_called_once()
