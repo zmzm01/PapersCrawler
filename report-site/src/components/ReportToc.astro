@@ -45,6 +45,18 @@ const papers = contentItems(report.content, 'papers');
 		for (const paper of papers) observer.observe(paper);
 	}
 	for (const link of document.querySelectorAll<HTMLAnchorElement>('[data-mobile-paper-link]')) {
-		link.addEventListener('click', () => link.closest('details')?.removeAttribute('open'));
+		link.addEventListener('click', (event) => {
+			const target = document.getElementById(link.dataset.paperTarget || '');
+			if (!target || target.hidden) return;
+			event.preventDefault();
+			link.closest('details')?.removeAttribute('open');
+			history.replaceState(null, '', link.hash);
+			// Wait for the collapsed index to stop affecting the target position.
+			requestAnimationFrame(() => {
+				target.setAttribute('tabindex', '-1');
+				target.focus({ preventScroll: true });
+				target.scrollIntoView({ block: 'start' });
+			});
+		});
 	}
 </script>
