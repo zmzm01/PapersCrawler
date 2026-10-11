@@ -1,4 +1,9 @@
 # =============================================================================
+
+# B 要求明确服务既有核心任务的证据；新增放宽范围统一最高为 C。
+# C 须与离子/质子机制、实验室等离子体/激光相互作用、束流/毛细管/应用
+# 或这些任务的 AI 有具体联系。聚变最高 C，不整体纳入堆工程与材料。
+# 外围激光、脉冲功率、探测器也须满足上述联系；空间天体主题不扩展。
 # 研究领域定义（示例模板）
 # =============================================================================
 # 将本文件复制为 keywords.yaml 并填写实际内容后使用。
@@ -10,6 +15,17 @@ core_anchors:
 - 激光等离子体基础相互作用（明确配置的散射、不稳定性与传播物理）
 - 激光驱动离子/质子体系的靶、直接诊断、紧凑输运与聚焦
 - 激光驱动离子/质子束的辐照效应与明确下游应用
+- 放电毛细管等离子体源/通道工程与表征
+
+# 条件性邻近语境不是 D 黑名单；命中后仍须满足 C 的具体联系条件。
+context_gates:
+  - term: fusion / electron wakefield
+    description: 聚变主对象最高 C；电子尾场不自动判 A/B；仅背景提及不影响核心论文等级。
+    conditional_contexts:
+      - 聚变须有共享的具体等离子体机制、诊断或靶工程任务，无此联系则 D
+      - 电子尾场须有通道、束流耦合或束流品质的实质结果，无此联系则 D
+    irrelevant_contexts:
+      - 无共享物理或实验任务的一般堆工程、燃料循环、经济学
 
 # Literal terms are maintained separately from the natural-language topics.
 # They support coverage audits and evidence extraction; a hit alone is not a
@@ -52,7 +68,8 @@ scope_definition:
     role: core
     a_requirements: [主贡献研究激光驱动离子或质子产生、加速或后加速；以核心方向为实质主体的高价值技术综述也可纳入]
     adjacent_examples: []
-    exclusions: [普通同步环/对撞机加速器]
+    c_requirements: [非核心加速研究须有共享的具体离子加速机制或后加速问题]
+    exclusions: [普通同步环/对撞机不因加速器名称自动纳入]
     description: '研究方向: laser_driven_ion_acceleration — 请替换为实际的中文描述'
     topics:
     - Topic 1 — 说明1
@@ -61,8 +78,10 @@ scope_definition:
     display_name: 激光等离子体物理与直接诊断
     role: core
     a_requirements: [明确研究激光靶相互作用、预等离子体或服务该体系的诊断]
-    adjacent_examples: [在邻近物理场景中得到定量验证、且无需改变测量或反演核心原理即可直接迁移的具体诊断方法]
-    exclusions: [与激光驱动粒子无关的通用等离子体]
+    adjacent_examples: [对核心诊断有具体参考价值的光谱、层析或反演方法，须指出适配限制]
+    b_requirements: [方法须明确分析或验证对核心诊断任务的支持]
+    c_requirements: [外围物理或诊断须有共享机制、被测物理量或反演问题的实质结果；聚变最高 C]
+    exclusions: [同属等离子体或使用类似仪器不构成相关证据]
     description: '研究方向: laser_plasma_physics_and_diagnostics — 请替换为实际的中文描述'
     topics:
     - Topic 1 — 说明1
@@ -71,8 +90,10 @@ scope_definition:
     display_name: 高梯度束流传输与后加速
     role: core
     a_requirements: [明确服务激光驱动粒子的紧凑传输、聚焦或后加速]
-    adjacent_examples: [已得到结果验证、且无需改变器件或控制核心原理即可直接迁移到激光驱动粒子束的具体束线磁光学方法]
-    exclusions: [仅讨论传统加速器束线]
+    adjacent_examples: [对核心束流传输有具体参考价值的磁光学或控制方法，须指出适配限制]
+    b_requirements: [方法须明确分析或验证对核心束流任务的支持]
+    c_requirements: [外围束流须有共享聚焦、发射度或耦合问题的实质结果]
+    exclusions: [常规设施运行或参数调节无共享物理问题不纳入]
     description: '研究方向: high_gradient_beam_transport — 请替换为实际的中文描述'
     topics:
     - Topic 1 — 说明1
@@ -82,7 +103,9 @@ scope_definition:
     role: core
     a_requirements: [主贡献研究明确配置的放电毛细管等离子体源/通道工程与表征]
     adjacent_examples: [被动或主动等离子体透镜的束流聚焦与发射度控制]
-    exclusions: [纯电子 LWFA/DLA 的通用激光产生波导、自波导或电子注入]
+    b_requirements: [非 A 的通道或聚焦方法须明确支持核心任务]
+    c_requirements: [外围激光波导或电子注入须有实质通道演化、耦合或束流品质结果]
+    exclusions: [纯电子 LWFA/DLA 不因 channel/waveguide 名称判 A/B]
     description: '研究方向: plasma_waveguide_and_channel — 请替换为实际的中文描述'
     topics:
     - Plasma waveguide/channel formation and characterization
@@ -90,9 +113,11 @@ scope_definition:
   beam_irradiation_and_applications:
     display_name: 束流辐照与应用
     role: core
-    a_requirements: [主贡献研究离子/质子束辐照效应、剂量或损伤机制，或验证材料、辐射生物、质子成像等明确应用]
+    a_requirements: [主贡献研究激光驱动离子/质子束的辐照效应、剂量或损伤机制，或验证该类束流的明确下游应用]
+    b_requirements: [探测或剂量方法须明确分析或验证对核心束流任务的支持]
+    c_requirements: [其他束流应用须实质研究共享的脉冲剂量、束流成像或辐照机制；常规材料筛选不足]
     adjacent_examples: [仅提供可迁移的辐照装置、剂量学或探测方法]
-    exclusions: [GeV gamma 光谱的机器学习去卷积、电子束衍射/成像、gamma/X-ray 源与同位素生产；只在背景或展望中泛泛提到潜在应用]
+    exclusions: [电子束或光子源应用不自动判 A；泛泛潜在用途不构成 B]
     description: '研究方向: beam_irradiation_and_applications — 请替换为实际的中文描述'
     topics:
     - Topic 1 — 说明1
@@ -101,8 +126,10 @@ scope_definition:
     display_name: 加速器控制、自动化与 AI
     role: supporting
     a_requirements: []
-    adjacent_examples: [论文实际展示对激光驱动紧凑束线的控制迁移]
-    exclusions: [仅在同步环/对撞机上验证的 AI]
+    adjacent_examples: [对核心实验优化有具体参考价值的控制与 AI 方法，允许在其他加速器验证]
+    b_requirements: [方法须明确分析或验证对核心实验、诊断或模拟任务的支持]
+    c_requirements: [邻近激光/等离子体/束流的调参、反演、模拟代理模型或反馈控制须有物理评价与实质结果；聚变最高 C]
+    exclusions: [通用 AI 榜单、行政运维、一般设备管理或无具体物理任务的自动化]
     description: '研究方向: accelerator_control_automation_and_ai — 请替换为实际的中文描述'
     topics:
     - Topic 1 — 说明1

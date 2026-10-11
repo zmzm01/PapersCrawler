@@ -891,10 +891,10 @@ def build_scope_block(scope_definition, context_gates=None, irrelevant_fields=No
     Parameters
     ----------
     scope_definition : dict
-        key 为子领域标识，value 为 {"description": str, "topics": list[str]}
+        子领域描述、topics、a/b/c_requirements、adjacent_examples 等字段。
     context_gates : list[dict], optional
         全局语境消歧规则，每个元素含 term, description,
-        relevant_contexts, irrelevant_contexts。
+        relevant_contexts, irrelevant_contexts，以及可选 conditional_contexts。
     irrelevant_fields : dict, optional
         {"description": str, "topics": list[str]}
     core_anchors : list[str], optional
@@ -915,7 +915,7 @@ def build_scope_block(scope_definition, context_gates=None, irrelevant_fields=No
     if core_anchors:
         lines.extend([
             "# Core anchors (positive evidence gate)",
-            "论文主贡献必须明确研究以下对象之一，背景提及或潜在用途不算：",
+            "A 类主贡献必须明确研究以下对象之一；B 须明确支持核心任务；外围参考按 C 条件判断：",
         ])
         lines.extend(f"- {anchor}" for anchor in core_anchors)
         lines.append("")
@@ -942,9 +942,14 @@ def build_scope_block(scope_definition, context_gates=None, irrelevant_fields=No
                     lines.append(f"  - {ctx}")
                 lines.append("")
             if irrelevant:
-                lines.append("Irrelevant contexts:")
+                lines.append("Irrelevant contexts (D when the primary contribution matches):")
                 for ctx in irrelevant:
                     lines.append(f"  - {ctx}")
+                lines.append("")
+            conditional = gate.get("conditional_contexts", [])
+            if conditional:
+                lines.append("Conditional neighbours (evaluate C criteria, not automatic D):")
+                lines.extend(f"  - {context}" for context in conditional)
                 lines.append("")
         lines.append("")
 
@@ -989,7 +994,9 @@ def build_scope_block(scope_definition, context_gates=None, irrelevant_fields=No
         for field, label in (("display_name", "Display name"),
                              ("role", "Role"),
                              ("a_requirements", "A requirements"),
-                             ("adjacent_examples", "Concrete B mappings"),
+                             ("b_requirements", "B requirements (explicit core-task support)"),
+                             ("c_requirements", "C requirements (bounded neighbouring contribution)"),
+                             ("adjacent_examples", "Neighbouring examples (not automatic B/C)"),
                              ("exclusions", "Exclusions")):
             value = section.get(field)
             if value:

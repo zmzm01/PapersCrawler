@@ -187,6 +187,34 @@ def test_build_scope_block_renders_beam_irradiation_core_anchor():
     assert anchor in block
 
 
+def test_category_conditions_reach_final_prompt():
+    """Preserve B/C evidence and conditional neighbours through rendering."""
+    keywords = _make_full_keywords()
+    keywords["scope_definition"]["acceleration"].update({
+        "b_requirements": ["evaluated support for the core proton task"],
+        "c_requirements": ["shared beam-quality physics with results"],
+        "adjacent_examples": ["electron-beam diagnostic reference"],
+    })
+    keywords["context_gates"] = [{
+        "term": "wakefield",
+        "conditional_contexts": ["electron channel coupling"],
+        "irrelevant_contexts": ["facility administration"],
+    }]
+    checker = PaperRelevanceChecker(keywords)
+    prompt = checker.build_default_prompt("Title", "Abstract")
+
+    assert "B requirements (explicit core-task support): evaluated support" in prompt
+    assert "C requirements (bounded neighbouring contribution): shared" in prompt
+    assert "Neighbouring examples (not automatic B/C)" in prompt
+    assert "Illustrative B references" not in prompt
+    conditional = prompt.split("Conditional neighbours", 1)[1].split(
+        "# Step 2", 1
+    )[0]
+    assert "electron channel coupling" in conditional
+    assert "facility administration" not in conditional
+    assert "a novel method is not required" in prompt
+
+
 def test_build_default_prompt_contains_decision_tree_steps():
     """Final prompt must surface the (a)/(b)/(c)/(d) decision tree."""
     checker = PaperRelevanceChecker(_make_full_keywords())
@@ -202,8 +230,7 @@ def test_build_default_prompt_contains_decision_tree_steps():
     assert "(c)" in prompt
     assert "(d)" in prompt
 
-    # Step 2 explicit YES/NO branch
-    assert "YES" in prompt and "NO" in prompt
+    assert "PRIMARY contribution" in prompt
 
     # Step 1/2 section titles rendered into scope_block
     assert "Step 1: Global Context Rules" in prompt
@@ -218,10 +245,10 @@ def test_build_default_prompt_contains_category_definitions():
     )
 
     # Anchored phrases unique to the (c) descriptions
-    assert "Directly studies the group's core topics" in prompt
-    assert "specifically named adjacent interest" in prompt
-    assert "Same broad field, but distant" in prompt
-    assert "Outside the research area" in prompt
+    assert "A — Core research" in prompt
+    assert "B — Specific method reference" in prompt
+    assert "C — Neighbouring observation" in prompt
+    assert "D — Outside both core interests" in prompt
 
 
 def test_irrelevant_topic_collision_removed():
@@ -254,17 +281,10 @@ def test_decision_tree_a_routes_irrelevant_context_by_neighbourhood():
     prompt = checker.build_default_prompt(title="T", abstract="A", doi="10.1/x")
 
     a_block = prompt.split("(a) Apply Context Gates", 1)[1].split("(b)", 1)[0]
-    assert "for example ICF or fusion beam engineering" in a_block
-    assert "Assign D only when" in a_block
-    assert "topic-level denylist" in a_block
-    assert "PRIMARY SUBJECT" in a_block or "primary subject" in a_block.lower()
-    # Must explicitly carve out minor mentions
-    assert "Minor passing mentions" in a_block, (
-        "Step (a) must clarify that minor passing mentions of an "
-        "out-of-scope term do NOT trigger D"
-    )
-    # Out-of-scope term usages must still be excluded from sub-domain matching
-    assert "MUST NOT contribute to sub-domain matching" in a_block
+    assert "Fusion is at most C" in a_block
+    assert "out-of-core context prevents A, not automatically B or C" in a_block
+    assert "Space/astrophysics are not" in a_block
+    assert "Incidental apparatus, background" in prompt
 
 
 def test_boundary_rules_match_review_calibrated_scope():
@@ -272,13 +292,14 @@ def test_boundary_rules_match_review_calibrated_scope():
     checker = PaperRelevanceChecker(_make_full_keywords())
     prompt = checker.build_default_prompt(title="T", abstract="A", doi="10.1/x")
 
-    assert "Pure electron LWFA/DLA" in prompt
-    assert "generic laser-produced plasma waveguides are C" in prompt
-    assert "Generic PIC/HPC algorithms" in prompt
-    assert "all three transfer tests must pass" in prompt
-    assert "review does not need to report a new experiment" in prompt
-    assert "technically useful synthesis" in prompt
-    assert "Do not invent a transfer path" in prompt
+    assert "Pure electron acceleration" in prompt
+    assert "NOT an exhaustive whitelist" in prompt
+    assert "A plausible future adaptation alone is C at most, never B" in prompt
+    assert "Generic confinement surveys" in prompt
+    assert "These category boundaries override broader wording" in prompt
+    assert "no new experiment is required" in prompt
+    assert "limitations/adaptation requirements" in prompt
+    assert "generic AI remain D" in prompt
 
 
 def test_build_transition_review_prompt_requires_primary_contribution():
@@ -295,7 +316,8 @@ def test_build_transition_review_prompt_requires_primary_contribution():
     assert "title/abstract screen assigned category C" in prompt
     assert "primary object, scholarly contribution" in prompt
     assert "substantive review can qualify" in prompt
-    assert "passes all three transfer tests" in prompt
+    assert "B requires demonstrated, explicit service" in prompt
+    assert "Fusion and newly broadened coverage must remain at most C" in prompt
     assert '"PredictedCategory": "A"' in prompt
 
 
@@ -314,14 +336,14 @@ def test_build_transition_review_prompt_handles_relevance_downgrade():
 
 
 def test_context_gate_does_not_make_transferable_methods_automatically_d():
-    """Out-of-scope context forbids A but leaves the explicit B exception."""
+    """Peripheral methods must not bypass the new C ceiling."""
     checker = PaperRelevanceChecker(_make_full_keywords())
     prompt = checker.build_default_prompt(title="T", abstract="A", doi="10.1/x")
     a_block = prompt.split("(a) Apply Context Gates", 1)[1].split("(b)", 1)[0]
 
-    assert "cannot be category A" in a_block
-    assert "allow B" in a_block
-    assert "for example ICF or fusion beam engineering" in a_block
+    assert "prevents A, not automatically B or C" in a_block
+    assert "Fusion is at most C" in a_block
+    assert "may be C, never B merely" in prompt
 
 
 def test_irrelevant_fields_remain_hard_rejects():
@@ -330,8 +352,8 @@ def test_irrelevant_fields_remain_hard_rejects():
     prompt = checker.build_default_prompt(title="T", abstract="A", doi="10.1/x")
     b_block = prompt.split("(b) Check Irrelevant Fields", 1)[1].split("(c)", 1)[0]
 
-    assert "YES → assign D" in b_block
-    assert "no B exception" in b_block
+    assert "Truly unrelated subjects are D" in b_block
+    assert "PRIMARY contribution" in b_block
 
 
 # ---- DeepSeek API call (mocked) ----

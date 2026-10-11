@@ -2,6 +2,19 @@
 
 > 本文面向实际使用者。架构细节见 [`docs/design.md`](design.md)，历史记录见 [`docs/archive/`](archive/)。
 
+2026-09-27 口径保留核心 A；B 要求明确服务既有核心任务的证据。
+新增放宽范围统一最高 C，须在判断说明中指出与离子/质子机制、实验室等离子体、
+激光相互作用、束流/毛细管/应用或这些任务的 AI 的具体联系。
+聚变最高 C，不整体纳入一般堆工程、材料、燃料循环与常规运行；外围实验技术同样须有具体联系。
+修改 `configs/prompts/relevance.yaml` 与 `configs/keywords.yaml` 后，新启动的流水线采用新规则；
+已运行进程须重启才能刷新缓存。历史判断和已发布报告不会自动重写；如需重评，使用下述工具和新的 journal，
+不要复用 20260921 的已完成 journal。旧合成验收集 `relevance_relaxed_20260921.jsonl` 仅代表旧口径。
+空间天体主题不作为新增邻近观察。已有结果需通过近期重评工具更新；修改配置本身不会重判历史论文。
+维护子域时，用 `b_requirements` 写明确支持核心任务的条件，`c_requirements` 写邻近纳入条件，
+`adjacent_examples` 仅列参考案例；旧文件不含新增字段仍可加载。
+在 `context_gates` 中，可进 C 的语境放 `conditional_contexts`，不要同时列入 `irrelevant_contexts`。
+综述与原创研究使用相同领域门槛；C 不要求提出新方法，但要有实质物理结果、测量或技术综合。
+
 ## 目录
 
 - [安装与首次运行](#安装与首次运行)
@@ -696,6 +709,8 @@ recipients:
 | `keyword_audit.py` | 校验关键词目录并统计语料中的术语命中 |
 | `sample_relevance_audit.py` | 从旧摘要分类确定性分层抽样，导出 JSONL，并可注册 WebUI 抽查 cohort |
 | `evaluate_relevance.py` | 计算 benchmark 或人工审核集的相关性指标 |
+| `reevaluate_recent_relevance.py` | 按入库或判断日期重评，保存逐篇新旧结果与续跑 journal |
+| `finalize_relevance_reassessment.py` | 仅处理重评 cohort 的全文/总结并按原 DOI 集合刷新本地报告 |
 | `send_report.py` | 发送指定报告 |
 | `import_local_pdf.py` | 导入本地 PDF 到 E2 队列 |
 | `fix_summary_formulas.py` | 修复总结中的 LaTeX |
@@ -877,7 +892,75 @@ KaTeX 不支持的公式会在生成 PDF 前失败并打印严格解析错误；
 `tools/fix_summary_formulas.py` 可将该错误反馈给 FormulaFixer。该路径支持 KaTeX 已实现的
 复杂环境（包括 `cases`、`matrix`、`aligned`），但不是完整 XeLaTeX 兼容层。
 
-### `reset_pipeline.py`
+### 近期相关性重评与报告刷新
+
+`reevaluate_recent_relevance.py` 默认只读预览，按入库日期选择全部 C、实验技术/聚变候选 D，
+并以固定种子抽查剩余 D 最多 100 篇；有人工审核记录的论文全部跳过。日期兼容 `YYYYMMDD`
+与 ISO 格式。首次执行默认当天及前 29 天，续跑默认复用 journal 的日期，跨日也不会漂移。
+
+重跑指定周内已判断的全部类别（包含初筛后待全文的文章、跳过人工审核）可运行：
+
+```bash
+.venv/bin/python tools/reevaluate_recent_relevance.py --judged-window \
+  --since 2026-09-21 --through 2026-09-27 \
+  --journal data/relevance_reassessment/20260927-week.sqlite --execute
+```
+
+该模式按初筛或终审日期筛选，不按入库日期；省略 `--execute` 只读预览。
+续跑保留 `--judged-window` 和相同 journal；新旧判断逐篇保存，历史报告不会自动刷新。
+
+```bash
+# 预览，不创建 journal 或修改论文
+.venv/bin/python tools/reevaluate_recent_relevance.py \
+  --through 2026-09-21 --journal data/relevance_reassessment/20260921.sqlite
+# 实际重评；首次验证可加 --limit 5，随后去掉继续处理
+.venv/bin/python tools/reevaluate_recent_relevance.py \
+  --journal data/relevance_reassessment/20260921.sqlite --execute --workers 8
+# 独立复核抽查中的正例，区分漏选和误判
+.venv/bin/python tools/reevaluate_recent_relevance.py \
+  --journal data/relevance_reassessment/20260921.sqlite --execute --review-audit
+```
+
+`--since`/`--through` 指定包含式日期范围，`--db` 可覆盖数据库，`--extra-dois PATH` 读取每行一个 DOI，
+用于抽查确认漏选后扩展同窗口候选。`--limit` 限制本次任务数，`--workers` 不超过配置中的模型并发上限。
+首次执行冻结候选集，续跑不会重新抽样。journal 的 metadata/items 保存原判断、新判断、选择原因、
+规则指纹及执行状态；模型失败保留旧判断。`conflict` 表示执行期间证据或人工审核发生变化，应先检查，
+不会自动覆盖。日期、数据库或 prompt 与旧 journal 不一致时拒绝续跑，需使用新的 journal。
+`--review-audit` 保留初次抽查结果与独立复核结果；确认漏选时扩展候选并保留复核依据。
+
+```bash
+# 查看实际终审、待全文、待总结和入报资格统计
+.venv/bin/python tools/finalize_relevance_reassessment.py \
+  --journal data/relevance_reassessment/20260921.sqlite
+# 只处理已有全文和缺失总结，失败总结会在 cohort 内重试
+.venv/bin/python tools/finalize_relevance_reassessment.py \
+  --journal data/relevance_reassessment/20260921.sqlite --process-ready
+# 按原有每日/出版社限额补全文，随后终审和总结；不发送消息
+xvfb-run -a .venv/bin/python tools/finalize_relevance_reassessment.py \
+  --journal data/relevance_reassessment/20260921.sqlite --download
+# 按原报告 DOI 集合刷新受影响公开报告，原件备份到 journal 同级 report_backups/
+.venv/bin/python tools/finalize_relevance_reassessment.py \
+  --journal data/relevance_reassessment/20260921.sqlite --refresh-reports
+```
+
+后处理只消费已应用的新结果，未取得全文的论文仍不能入报；成功的全文和总结不重置。
+报告刷新保留原 ID、日期、scope 与已有非空 `report_date`，不会把新增论文塞进旧期。
+如果原 sidecar 已包含论文而 `report_date` 遗漏为空，会补写原报告日期，避免晋升 B 后重复入报。
+晋升 A/B 但总结未完成时，该期标为 deferred；处理完成后再次刷新。
+默认状态查看不联网，`--process-ready`、`--download` 会消耗实际服务配额；
+`--refresh-reports` 写本地报告，不部署网站。之后使用现有导出/构建命令更新站点产物。
+
+```bash
+.venv/bin/python tools/export_public_reports.py --out report-site/src/data/reports \
+  --markdown-out report-site/public/downloads \
+  --source data/reports/auto --source data/reports/legacy
+```
+
+新口径的合成验收案例在 `benchmarks/relevance_relaxed_20260921.jsonl`，不覆盖历史人工标签。
+`.venv/bin/python tests/real/check_relevance_boundaries.py` 会调用配置模型并将结果保存到
+`data/relevance_reassessment/relaxed-boundary-predictions.jsonl`；小样本结果不能代替真实语料精确率。
+
+### `reset_pipeline.py`（全局状态重置）
 
 重置失败状态或使论文重新进入报告队列。子命令：
 
