@@ -28,7 +28,8 @@ RSS / CrossRef → 元数据补全 → 页面爬取 → 标题/摘要初筛
 
 页面抓取与 Cloudflare 绕过默认使用 [Camoufox](https://camoufox.com/)，
 并可在启动或单篇任务失败时自动回退到 cloakbrowser；切换后端前会关闭当前
-Playwright 会话，避免同步运行循环冲突。浏览器依赖版本已固定，Phase C/E2
+Playwright 会话，避免同步运行循环冲突。浏览器依赖版本已固定，升级时同步安装
+Camoufox 配对的浏览器构建并检查 Cloakbrowser 浏览器更新，详见[使用手册](docs/usage.md)。Phase C/E2
 应通过项目 `.venv` 和 `xvfb-run` 启动。
 特此致谢。
 

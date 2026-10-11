@@ -2,6 +2,15 @@
 
 > 本文只保留近期进展、当前决策和未决事项。完整历史流水账已归档至 [`docs/archive/tasks-legacy.md`](archive/tasks-legacy.md)。
 
+## 2026-10-11：更新两套浏览器并整理项目提交
+
+- 已升级并固定 Camoufox 0.5.8、Cloakbrowser 0.6.1，保留兼容的 Playwright 1.62.0；`uv pip check` 通过。
+- Camoufox 使用 Python 发布包配对的浏览器构建，清除旧的 stable 通道覆盖；保留默认 Camoufox、备用 Cloakbrowser 的生产配置。
+- Camoufox 浏览器已更新至配对的 Firefox 156.0.1-beta.36，指纹模型经上游 SHA 校验安装；旧构建保留。Cloakbrowser 当前无登录模式使用 Chromium 146.0.7680.177.5，更新命令未发现新版本；官方 API 最近十条没有二进制发布，扩大列表请求遇限流，因此不据此宣称全渠道最新版。
+- 真实 Cloakbrowser 检查发现 Chromium 内联 PDF 导航正文为内置查看器占位 HTML；现仅在确认原生查看器后，通过同一浏览器页面 fetch 取得文件，使用剩余预算和 PDF 文件头校验。原始失败及后续恢复均由真实浏览器验证。
+- 验证：完整离线测试 618 项通过；Camoufox PDF 4/4、Cloakbrowser PDF 3/3 通过，95,604 字节完整一致；Astro check/build 通过（20 个页面），六种屏幕宽度的真实移动端检查通过；diff 检查通过。
+- 按相关性重评、移动端、IOP 下载和浏览器升级拆分项目改动提交；本地配置、数据库、PDF、构建产物及 `docs/reviews/` 按既有忽略规则保留本机。
+
 ## 2026-10-11：修复 IOP PDF 候选与浏览器下载
 
 - 两篇 DOI `10.1088/1361-6587/aeacba`、`10.1088/1361-6587/aeb0c9` 的历史失败快照均为 Radware 验证码页；HTTP 200 被误记为回退成功，IOP 解析器随后返回空 PDF 地址。

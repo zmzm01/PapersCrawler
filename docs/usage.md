@@ -385,10 +385,12 @@ MinerU 返回的 ZIP 会在解压前检查路径、符号链接、成员数量�
 
 Phase C 与 E2 默认使用 Camoufox，并在浏览器启动或单篇页面/PDF任务失败时用
 Cloakbrowser 回退一次。首次安装或升级后需执行 `.venv/bin/python -m camoufox fetch` 下载浏览器。
+升级前核对包版本及浏览器构建；Camoufox 可用 `set --release` 恢复发布包配对构建，
+再执行 `fetch`。两套后端应分别完成真实 PDF 下载检查后再固定新版本。
 E2 会先关闭当前 Camoufox 会话，再启动 Cloakbrowser，避免两套同步 Playwright manager
 嵌套导致 `Sync API inside the asyncio loop`；切换成功后，同一出版社的剩余任务继续复用
 Cloakbrowser。若 fallback 无法启动，E2 会尝试恢复 Camoufox，并把失败隔离在当前论文。
-当前已验证的浏览器依赖为 Camoufox 0.5.6、Cloakbrowser 0.5.10、Playwright 1.62.0；
+当前已验证的浏览器依赖为 Camoufox 0.5.8、Cloakbrowser 0.6.1、Playwright 1.62.0；
 `requirements.txt` 已固定这三个版本。不要用系统 Python 直接启动包含 Phase C 的流程，
 无桌面环境使用：
 
@@ -396,6 +398,32 @@ Cloakbrowser。若 fallback 无法启动，E2 会尝试恢复 Camoufox，并把�
 xvfb-run -a .venv/bin/python tools/run_pipeline.py --phases C \
   --no-reset-mineru --no-reset-relevance
 ```
+
+浏览器文件更新与依赖安装分别执行：
+
+```bash
+.venv/bin/python -m camoufox set --release
+.venv/bin/python -m camoufox fetch
+.venv/bin/python -m camoufox version
+.venv/bin/python -m cloakbrowser install
+.venv/bin/python -m cloakbrowser update
+.venv/bin/python -m cloakbrowser info --quick
+```
+
+10/11 本机 Camoufox 配对构建为 Firefox 156.0.1-beta.36；Cloakbrowser 无登录模式
+可用的 Chromium 为 146.0.7680.177.5，更新命令未发现更高版本。较新 Cloakbrowser 构建需
+按上游账号模式获取；更新 Python 包不会自动获得账号权限。
+可分别运行本机 PDF 检查：
+
+```bash
+xvfb-run -a .venv/bin/python tests/real/check_browser_pdf_download.py \
+  --backend camoufox --output data/diagnostics/browser-pdf-camoufox.json
+xvfb-run -a .venv/bin/python tests/real/check_browser_pdf_download.py \
+  --backend cloakbrowser --output data/diagnostics/browser-pdf-cloakbrowser.json
+```
+
+Camoufox 检查内联、Firefox 查看器、附件及验证码；Cloakbrowser 检查内联、附件及验证码，
+不执行 Firefox 专用查看器项。
 
 若出现 `screen.availHeight`、persistent profile 或浏览器启动异常，先确认没有残留
 `camoufox`/`cloakbrowser` 进程，再备份并重建对应来源的 profile；profile 只保存 Cookie

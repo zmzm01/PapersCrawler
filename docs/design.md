@@ -237,10 +237,14 @@ Chromium 内置查看器的导航正文可能是占位 HTML；仅在 PDF 响应�
 独立于生产缓存，不写论文状态、不调用 MinerU、不发送通知；可仅导航 PDF，跳过文章页
 和预热以隔离查看器问题。成功 PDF、指纹与响应证据保存在独立运行目录供复核。
 
-浏览器运行时固定为 Python 3.12 项目环境中的 Camoufox 0.5.6、Cloakbrowser 0.5.10
-和 Playwright 1.62.0。这样避免仅使用宽范围依赖时重新解析出未经 Phase C 验证的组合；
+浏览器运行时固定为 Python 3.12 项目环境中的 Camoufox 0.5.8、Cloakbrowser 0.6.1
+和 Playwright 1.62.0。这样避免仅使用宽范围依赖时重新解析出未经项目验证的组合；
 无桌面环境必须由 `xvfb-run` 提供显示器。持久化 profile 属于可重建缓存，单个 profile
 出现启动异常时应先备份并重建该来源目录，不应修改数据库状态或降级整个浏览器栈。
+升级需同时检查 Python 包与浏览器文件；Camoufox 优先使用发布包配对构建，避免旧通道
+覆盖使升级后的包继续启动未经配对的浏览器。依赖锁定前分别验证两套后端的真实 PDF 下载。
+本机 Camoufox 使用配对的 Firefox 156.0.1-beta.36；Cloakbrowser 无登录模式使用
+Chromium 146.0.7680.177.5，包升级与浏览器构建更新分别核对。
 
 元数据合并采用非空覆盖：CrossRef 空字段不擦除 RSS 已有信息，OpenAlex 仅填空，Publisher
 页面返回的空作者列表、PDF URL 或页面日期也不擦除已有上游字段。OpenAlex
