@@ -36,6 +36,7 @@ def is_probable_pdf_url(url):
     }
     return (
         path.endswith(".pdf")
+        or path.endswith("/pdf")
         or ".pdf/" in path
         or "/pdf/" in path
         or "article-pdf" in path

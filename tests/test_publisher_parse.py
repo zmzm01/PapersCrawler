@@ -456,6 +456,32 @@ def test_iop_scraper_decodes_encoded_carriage_returns():
         assert paper.abstract == "first second & third particlein-cell"
 
 
+def test_iop_captcha_is_access_failure_instead_of_missing_pdf(tmp_path):
+    """IOP's HTTP 200 Radware page must not parse as an empty paper."""
+    scraper = IOPScraper(tmp_path)
+    scraper.html = (
+        "<html><head><title>Radware Bot Manager Captcha</title></head>"
+        "<body>Please confirm you are a human.</body></html>"
+    )
+
+    with pytest.raises(PageParseError, match="Bot block: IOP"):
+        scraper.parse_page()
+
+
+def test_iop_article_with_challenge_title_and_captcha_widget_is_valid(tmp_path):
+    """Real article metadata takes precedence over generic widget markers."""
+    scraper = IOPScraper(tmp_path)
+    scraper.html = (
+        '<html><title>Challenges in plasma acceleration</title>'
+        '<meta name="citation_title" content="Challenges in plasma acceleration">'
+        '<meta name="citation_doi" content="10.1088/1361-6587/aeb0c9">'
+        '<meta name="citation_pdf_url" content="https://publisher.test/article/pdf">'
+        '<div class="g-recaptcha"></div></html>'
+    )
+
+    assert scraper.parse_page().pdf_url == "https://publisher.test/article/pdf"
+
+
 def test_optica_scraper_parse():
     """验证 Optica 解析器正确提取元数据。"""
     import tempfile

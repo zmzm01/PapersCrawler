@@ -214,11 +214,28 @@ CrossRef 请求失败或任一关键字段（标题、作者、日期、摘要�
 中缺失的字段，不覆盖 CrossRef 非空值；`abstract_inverted_index` 会重建为纯文本摘要。两者
 都没有摘要时才进入 Publisher Scraper。CrossRef `link` 和 OpenAlex 外部 OA locations 会进入
 `paper_fulltext_locations`，默认排除 `content.openalex.org` 托管下载。缺少数据库 `pdf_url`
-时，E2 不把这些候选中的文章页或 DOI 页冒充 PDF；若存在 Publisher Scraper，先访问页面并
-解析页面提供的下载链接，再只把明确的 PDF 候选交给下载器。这样可处理 Nature
+时，E2 不把这些候选中的文章页或 DOI 页冒充 PDF；默认先通过 Publisher 页面解析下载链接，
+IOP 已有明确 PDF 候选时优先尝试该地址。只有明确的 PDF 候选交给下载器。这样可处理 Nature
 Article in Press 使用的 `_reference.pdf` 等非标准文件名。Phase C 摘要代理与 Phase E2 PDF
 路由隔离：E2 不使用 Phase C 节点池，HTTP Session 设置 `trust_env=False`；默认使用机构网络，Optica 的浏览器及 HTTP 下载显式使用其来源代理；
 多个已确认候选地址按来源优先级依次尝试。
+
+明确的 PDF 候选包括 IOP 的末尾 `/pdf` 端点；IOPScraper 设置
+`prefer_known_pdf_candidates=True`，E2 优先尝试已有候选，缺少候选时通过文章页发现链接。
+其他解析器默认保持页面优先，以便发现 Nature 等出版社的版本专用链接。HTTP 200 仍可能是验证码页，HTTP
+回退必须检查页面内容；IOP 解析应将验证码识别为访问阻断，避免误报为 PDF 地址不存在。
+浏览器 PDF 下载兜底同时支持内联响应与附件事件，通过响应字节或 `Download.path()`
+读取文件并校验 `%PDF-`。Firefox 内置 PDF.js 查看器可能无法提供导航响应正文，查看器
+保存动作也不保证触发 Playwright 下载事件；识别到内置查看器后，读取
+`PDFViewerApplication.pdfDocument.getData()` 的完整原始字节，并校验文件头。
+读取 Firefox 查看器时处理窗口与字节数组的 Xray 包装，数据加载受剩余导航预算限制；
+本机真实浏览器测试验证完整文件一致性，而非仅依赖 HTTP 状态或下载按钮动作。
+Chromium 内置查看器的导航正文可能是占位 HTML；仅在 PDF 响应及固定扩展标记匹配后，
+从同一浏览器页面 fetch 最终 PDF URL，保留 Cookie 并受剩余预算限制，所得字节同样校验文件头。
+导航因附件下载中断时仍保留下载事件，监听器在操作结束时清理。
+独立 `tools/diagnose_iop.py` 汇总只读数据库、错误快照与可选实时响应，诊断 profile
+独立于生产缓存，不写论文状态、不调用 MinerU、不发送通知；可仅导航 PDF，跳过文章页
+和预热以隔离查看器问题。成功 PDF、指纹与响应证据保存在独立运行目录供复核。
 
 浏览器运行时固定为 Python 3.12 项目环境中的 Camoufox 0.5.6、Cloakbrowser 0.5.10
 和 Playwright 1.62.0。这样避免仅使用宽范围依赖时重新解析出未经 Phase C 验证的组合；

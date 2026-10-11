@@ -2,6 +2,18 @@
 
 > 本文只保留近期进展、当前决策和未决事项。完整历史流水账已归档至 [`docs/archive/tasks-legacy.md`](archive/tasks-legacy.md)。
 
+## 2026-10-11：修复 IOP PDF 候选与浏览器下载
+
+- 两篇 DOI `10.1088/1361-6587/aeacba`、`10.1088/1361-6587/aeb0c9` 的历史失败快照均为 Radware 验证码页；HTTP 200 被误记为回退成功，IOP 解析器随后返回空 PDF 地址。
+- CrossRef 已保存两篇的 `/pdf` 地址，但 E2 的 URL 识别遗漏末尾 `/pdf`，过滤掉有效候选。已修复识别规则，IOP 优先尝试明确 PDF 候选，其他出版社保持页面优先发现版本链接。
+- 已拒绝 HTTP 200 验证码回退，IOP 解析显式报 Bot block；下载审计区分验证码与地址缺失，保留响应状态、类型、最终 URL 和脱敏异常。
+- 旧浏览器下载兜底只等待附件事件，并调用不存在的 `Download.content()`。现在支持内联响应、`Download.path()` 附件及 Firefox PDF.js 已加载文档数据，均校验 `%PDF-`。
+- 大 PDF 的 `Response.body()` 可能因缓存淘汰报 evicted；Firefox 查看器保存动作不触发 Playwright 事件，读取文档须处理窗口和 TypedArray 的 Xray 包装。不能仅凭单元 mock 或保存按钮已点击宣称下载成功。
+- 新增 `tools/diagnose_iop.py`，默认只读候选/历史快照，显式联网时优先 Camoufox；支持路由对照与 `--pdf-only`，保存成功 PDF 和指纹。隔离 profile，不改论文状态、不运行 MinerU、不发送通知。
+- Camoufox 线上取得 `aeacba` 4,062,847 字节 PDF；`aeb0c9` 通过查看器取得 22,514,025 字节、30 页 PDF，首页标题与 DOI 校验一致。后者为有完整 PDF 的 IOP Accepted Manuscript，不能认定论文未提供全文。
+- 验证：相关离线测试 164 项通过；真实 Camoufox 本机 PDF 测试 4/4 通过，95,604 字节文件完整一致，覆盖内联、查看器、附件与 HTTP 200 验证码；diff 检查通过。
+- `aeacba` 已在 10/10 生产下载/解析成功；本次保留生产数据库，`aeb0c9` 仍为 failed，未补跑 MinerU。未显式配置代理和备用代理的访问均出现过验证码，成功一次不保证后续稳定。详细证据见 [IOP 调查](reviews/2026-10-11-iop-pdf.md)。
+
 ## 2026-09-27：将新增扩展收在 C，并限制外围范围
 
 - 按用户要求重跑 9/21–9/27 的相关性：新增 `--judged-window`，按初筛或终审日期覆盖 A/B/C/D 和待全文项，排除人工审核。只读预览 1496 篇，使用独立 `20260927-week.sqlite` 保存新旧结果与断点。

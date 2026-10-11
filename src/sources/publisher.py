@@ -40,6 +40,7 @@ Cloudflare 反爬对抗策略：
     5. 调用 close 关闭浏览器。
 """
 
+import base64
 import re
 import json
 import time
@@ -113,6 +114,10 @@ class BasePublisherScraper:
     # 属性覆盖为 False，声明页面仍是其唯一可靠元数据来源。
     skip_phase_c_if_crossref_abstract: bool = True
 
+    # Stable publisher PDF endpoints can be downloaded even when the article
+    # landing page is blocked. Other publishers retain page-first discovery.
+    prefer_known_pdf_candidates: bool = False
+
     # ── PDF 下载时是否从文章页提取同域 PDF 链接 ──
     # 仅 APS 需要：其 citation_pdf_url 是 link.aps.org 跨域重定向链接，
     # 需改写为同域 journals.aps.org 直链后才能用 requests 下载。
@@ -148,6 +153,7 @@ class BasePublisherScraper:
         # ``fetch_page`` can capture page.content().
         self.html = ""
         self.last_download_diagnostics = {}
+        self.last_page_diagnostics = {}
 
     def start_browser(self, proxy=None, backend=None):
         """启动用于 Publisher 访问的持久化浏览器。
@@ -296,10 +302,7 @@ class BasePublisherScraper:
                         "Accept-Language": "en-US,en;q=0.9",
                     },
                 )
-                resp.raise_for_status()
-                self.html = resp.text
-                logger.info("HTTP fallback (requests) OK: %s", url[:80])
-                return True
+                return self._accept_http_page_response(resp, url, "requests")
             except Exception as exc:
                 logger.debug("HTTP fallback (requests) failed: %s", exc)
                 return False
@@ -312,10 +315,7 @@ class BasePublisherScraper:
                     impersonate="chrome",
                     timeout=timeout_sec,
                 )
-                resp.raise_for_status()
-                self.html = resp.text
-                logger.info("HTTP fallback (curl_cffi) OK: %s", url[:80])
-                return True
+                return self._accept_http_page_response(resp, url, "curl_cffi")
             except ImportError:
                 logger.warning("HTTP fallback (curl_cffi) requires 'curl_cffi' package, falling back to browser")
                 return False
@@ -324,6 +324,32 @@ class BasePublisherScraper:
                 return False
 
         return False
+
+    def _accept_http_page_response(self, response, url, transport):
+        """Record HTTP page evidence and reject successful CAPTCHA responses."""
+        self.html = response.text
+        title = Selector(text=self.html).css("title").xpath("string()").get() or ""
+        blocked = self._is_bot_page(self.html, title)
+        self.last_page_diagnostics = {
+            "transport": transport,
+            "requested_url": url,
+            "final_url": response.url,
+            "http_status": response.status_code,
+            "content_type": response.headers.get("Content-Type", ""),
+            "title": title,
+            "failure_kind": "bot_block" if blocked else None,
+        }
+        response.raise_for_status()
+        logger = logging.getLogger(__name__)
+        if blocked:
+            logger.info(
+                "HTTP fallback (%s) rejected bot page: status=%s title=%s "
+                "final_url=%s", transport, response.status_code, title[:80],
+                response.url.split("?", 1)[0],
+            )
+            return False
+        logger.info("HTTP fallback (%s) OK: %s", transport, url[:80])
+        return True
 
     def _is_bot_page(self, html: str, title: str = "") -> bool:
         """检测页面是否为反爬拦截页（而非正常内容页）。
@@ -335,6 +361,16 @@ class BasePublisherScraper:
         Returns:
             bool: 是拦截页返回 True，否则返回 False。
         """
+        selector = Selector(text=html or "")
+        if not title and html:
+            title = selector.css("title").xpath("string()").get() or ""
+        # Real articles can mention challenges or embed CAPTCHA widgets for
+        # login forms. Citation metadata distinguishes them from block pages.
+        if (
+            selector.css('meta[name="citation_doi"]::attr(content)').get()
+            and selector.css('meta[name="citation_title"]::attr(content)').get()
+        ):
+            return False
         title_lower = title.lower() if title else ""
         html_lower = html.lower() if html else ""
         # 从标题检测
@@ -480,6 +516,7 @@ class BasePublisherScraper:
             导航完成后的等待毫秒数，会裁剪至剩余预算。
         """
         self.html = ""
+        self.last_page_diagnostics = {}
         if url:
             self.page_url = url
         self._navigation_origin_url = (
@@ -616,11 +653,13 @@ class BasePublisherScraper:
                         "Bot page detected (title=%s), trying HTTP fallback...",
                         title[:60],
                     )
+                    browser_html = self.html
                     if self._http_fetch(
                         url, timeout_sec=self._remaining_timeout(max(timeout, 30000)) / 1000,
                     ):
                         return
                     # HTTP fallback 也失败，保留浏览器拿到的 HTML
+                    self.html = browser_html
                     logger.warning("HTTP fallback also failed, using browser HTML")
 
         elif html_path:
@@ -865,7 +904,10 @@ class BasePublisherScraper:
                 pdf_url, headers=headers, timeout=timeout,
             )
             self.last_download_diagnostics = {
-                "route": "browser_context_direct",
+                "route": (
+                    "browser_context_proxy" if getattr(self, "explicit_proxy", None)
+                    else "browser_context_direct"
+                ),
                 "requested_url": pdf_url,
                 "final_url": getattr(resp, "url", pdf_url),
                 "http_status": getattr(resp, "status", None),
@@ -884,35 +926,216 @@ class BasePublisherScraper:
             logger.debug(f"Context request download failed ({err})")
             return None
 
-    def _browser_nav_download(self, pdf_url: str, timeout: int = 120000) -> bytes | None:
-        """三级：浏览器直接导航下载（goto + expect_download）。
+    def _browser_nav_download(
+        self, pdf_url: str, timeout: int = 120000,
+    ) -> bytes | None:
+        """Read an inline PDF response or an attachment from browser navigation.
 
-        模拟用户点击 "Get PDF" 按钮的完整浏览器导航，是最后的兜底路径。
+        Parameters
+        ----------
+        pdf_url : str
+            Publisher PDF endpoint.
+        timeout : int, optional
+            Shared navigation and download-event timeout in milliseconds.
 
-        Args:
-            pdf_url:  PDF 下载链接。
-            timeout:  导航与下载事件超时时间（毫秒），默认 120000。
-
-        Returns:
-            bytes: PDF 字节流，失败返回 None。
+        Returns
+        -------
+        bytes or None
+            Verified PDF bytes, or None when navigation/download fails.
         """
         logger = logging.getLogger(__name__)
         self.last_download_diagnostics = {
             "requested_url": pdf_url,
-            "route": "publisher_browser_direct",
+            "route": (
+                "publisher_browser_proxy" if getattr(self, "explicit_proxy", None)
+                else "publisher_browser_direct"
+            ),
         }
+        downloads = []
+
+        def listener(download):
+            """Keep a normal Python callback for Playwright's event wrapper."""
+            downloads.append(download)
+
+        deadline = time.monotonic() + timeout / 1000
+        listener_registered = False
         try:
-            with self.page.expect_download(timeout=timeout) as download_info:
-                self.page.goto(
+            self.page.on("download", listener)
+            listener_registered = True
+            response = None
+            try:
+                response = self.page.goto(
                     pdf_url, wait_until="domcontentloaded", timeout=timeout,
                 )
-            download = download_info.value
-            pdf_body = download.content()
-            logger.info(
-                f"Browser navigation download succeeded: {len(pdf_body)} bytes"
+            except Exception as error:
+                # Attachment downloads can abort navigation while still
+                # delivering a download event. Do not discard that event.
+                logger.debug("PDF navigation interrupted: %s", error)
+            if response is not None:
+                content_type = response.headers.get("content-type", "")
+                self.last_download_diagnostics.update(
+                    final_url=response.url, http_status=response.status,
+                    content_type=content_type,
+                )
+                try:
+                    pdf_body = response.body()
+                    if self._is_pdf_bytes(pdf_body):
+                        self.last_download_diagnostics["delivery"] = "inline_response"
+                        logger.info(
+                            "Browser inline PDF succeeded: %d bytes", len(pdf_body),
+                        )
+                        return pdf_body
+                    self._cache_html_response(pdf_body, content_type)
+                    if pdf_body and self._is_bot_page(
+                        pdf_body.decode("utf-8", errors="replace")
+                    ):
+                        return None
+                except Exception as error:
+                    self.last_download_diagnostics["response_body_error"] = (
+                        type(error).__name__
+                    )
+                    self.last_download_diagnostics["response_body_error_message"] = (
+                        str(error)[:300]
+                    )
+                    logger.debug("PDF navigation response unavailable: %s", error)
+            delivery = "attachment"
+            if not downloads and response is not None:
+                # Firefox's privileged PDF.js viewer can hide the navigation
+                # body, and its native Save action need not emit a Playwright
+                # download. Read the already loaded document's raw data.
+                viewer_html = self.page.content()
+                if isinstance(viewer_html, str) and (
+                    "application/pdf" in response.headers.get(
+                        "content-type", "",
+                    ).lower()
+                    and 'resource://pdf.js/web/viewer.mjs' in viewer_html
+                    and 'id="downloadButton"' in viewer_html
+                ):
+                    remaining = int((deadline - time.monotonic()) * 1000)
+                    if remaining <= 0:
+                        return None
+                    self.last_download_diagnostics["viewer_data_attempted"] = True
+                    self.page.wait_for_function(
+                        "() => Boolean((window.wrappedJSObject || window)"
+                        ".PDFViewerApplication?.pdfDocument)",
+                        timeout=remaining,
+                    )
+                    remaining = int((deadline - time.monotonic()) * 1000)
+                    if remaining <= 0:
+                        return None
+                    encoded = self.page.evaluate("""
+                        async (timeoutMs) => {
+                            let timer;
+                            try {
+                                const result = await Promise.race([
+                                    (window.wrappedJSObject || window)
+                                        .PDFViewerApplication.pdfDocument.getData(),
+                                    new Promise((_, reject) => {
+                                        timer = setTimeout(() => reject(
+                                            new Error('PDF viewer data timeout')
+                                        ), timeoutMs);
+                                    }),
+                                ]);
+                                const data = result.wrappedJSObject || result;
+                                const chunks = [];
+                                for (let offset = 0; offset < data.length; offset += 32768) {
+                                    chunks.push(String.fromCharCode(
+                                        ...data.subarray(offset, offset + 32768)
+                                    ));
+                                }
+                                return btoa(chunks.join(''));
+                            } finally {
+                                clearTimeout(timer);
+                            }
+                        }
+                    """, remaining)
+                    pdf_body = base64.b64decode(encoded, validate=True)
+                    if not self._is_pdf_bytes(pdf_body):
+                        return None
+                    self.last_download_diagnostics["delivery"] = "firefox_pdf_viewer"
+                    logger.info(
+                        "Firefox viewer PDF succeeded: %d bytes", len(pdf_body),
+                    )
+                    return pdf_body
+                if isinstance(viewer_html, str) and (
+                    "application/pdf" in response.headers.get(
+                        "content-type", "",
+                    ).lower()
+                    and "chrome-extension://mhjfbmdgcfjbbpaeojofohoefgiehjai/"
+                    "pdf_embedder.css" in viewer_html
+                ):
+                    # Chromium returns its PDF embedder HTML as response.body().
+                    # Fetch in the same browser origin to retain its network
+                    # stack and cookies, rather than using an API client.
+                    remaining = int((deadline - time.monotonic()) * 1000)
+                    if remaining <= 0:
+                        return None
+                    self.last_download_diagnostics["browser_fetch_attempted"] = True
+                    result = self.page.evaluate("""
+                        async ({url, timeoutMs}) => {
+                            const controller = new AbortController();
+                            const timer = setTimeout(
+                                () => controller.abort(), timeoutMs
+                            );
+                            try {
+                                const response = await fetch(url, {
+                                    credentials: 'include',
+                                    signal: controller.signal,
+                                });
+                                const data = new Uint8Array(
+                                    await response.arrayBuffer()
+                                );
+                                const chunks = [];
+                                for (let offset = 0; offset < data.length; offset += 32768) {
+                                    chunks.push(String.fromCharCode(
+                                        ...data.subarray(offset, offset + 32768)
+                                    ));
+                                }
+                                return {
+                                    encoded: btoa(chunks.join('')),
+                                    status: response.status,
+                                    contentType: response.headers.get('content-type') || '',
+                                    url: response.url,
+                                };
+                            } finally {
+                                clearTimeout(timer);
+                            }
+                        }
+                    """, {"url": response.url, "timeoutMs": remaining})
+                    self.last_download_diagnostics.update(
+                        fetch_http_status=result["status"],
+                        fetch_content_type=result["contentType"],
+                        fetch_final_url=result["url"],
+                    )
+                    pdf_body = base64.b64decode(result["encoded"], validate=True)
+                    if result["status"] != 200 or not self._is_pdf_bytes(pdf_body):
+                        self._cache_html_response(pdf_body, result["contentType"])
+                        return None
+                    self.last_download_diagnostics["delivery"] = "chromium_pdf_fetch"
+                    logger.info(
+                        "Chromium viewer PDF succeeded: %d bytes", len(pdf_body),
+                    )
+                    return pdf_body
+            if downloads:
+                download = downloads[0]
+            else:
+                remaining = int((deadline - time.monotonic()) * 1000)
+                if remaining <= 0:
+                    return None
+                download = self.page.wait_for_event("download", timeout=remaining)
+            download_path = download.path()
+            pdf_body = Path(download_path).read_bytes()
+            if not self._is_pdf_bytes(pdf_body):
+                self._cache_html_response(pdf_body)
+                return None
+            self.last_download_diagnostics.update(
+                delivery=delivery, final_url=download.url,
             )
+            logger.info("Browser %s PDF succeeded: %d bytes", delivery, len(pdf_body))
             return pdf_body
         except Exception as err:
+            self.last_download_diagnostics["error_type"] = type(err).__name__
+            self.last_download_diagnostics["error"] = str(err)[:300]
             logger.debug(f"Browser navigation download failed: {err}")
             try:
                 page_html = self.page.content()
@@ -921,6 +1144,12 @@ class BasePublisherScraper:
             except Exception:
                 pass
             return None
+        finally:
+            if listener_registered:
+                try:
+                    self.page.remove_listener("download", listener)
+                except Exception as error:
+                    logger.debug("Could not remove download listener: %s", error)
 
     def download_pdf(self, pdf_url: str, page_url: str | None = None,
                      timeout: int = 60000) -> bytes:
@@ -931,24 +1160,32 @@ class BasePublisherScraper:
            适用于 AIP/APS/Nature/Cambridge/IOP/Science 等绝大多数 publisher。
         2. **context.request.get()**：继承浏览器代理和 cookies 的子资源请求，
            适用于 Optica 等经代理放行后返回完整 PDF 的场景。
-        3. **浏览器导航下载**（goto + expect_download）：模拟用户点击
-           "Get PDF" 按钮的完整导航，最后兜底。
+        3. **浏览器导航下载**：直接读取内联 PDF 响应，或通过下载事件获取附件文件；
+           Firefox 内置查看器响应不可读时读取已加载文档，校验文件头后作为最后兜底。
 
         先访问文章页面（page_url）建立正确的 referrer/session 上下文，
         再依次尝试上述三种下载方式。
 
-        Args:
-            pdf_url:  PDF 下载链接。
-            page_url: 论文页面 URL，提供后先访问此页面建立上下文。
-            timeout:  三级下载各自请求的超时时间（毫秒），默认 60000。
-                      文章页预热由 prewarm_budget_seconds 单独限制，
-                      导航使用 navigation_timeout_seconds 上限。
+        Parameters
+        ----------
+        pdf_url : str
+            PDF 下载链接。
+        page_url : str, optional
+            论文页面 URL，提供后先访问此页面建立上下文。
+        timeout : int, optional
+            三级下载各自请求的超时时间（毫秒），默认 60000。
+            文章页预热由 prewarm_budget_seconds 单独限制，
+            导航使用 navigation_timeout_seconds 上限。
 
-        Returns:
-            bytes: PDF 文件的原始字节。
+        Returns
+        -------
+        bytes
+            PDF 文件的原始字节。
 
-        Raises:
-            RuntimeError: 无法获取有效 PDF。
+        Raises
+        ------
+        RuntimeError
+            无法获取有效 PDF。
         """
         logger = logging.getLogger(__name__)
 
@@ -1042,6 +1279,12 @@ class BasePublisherScraper:
             pdf_body = self._browser_nav_download(pdf_url, timeout=timeout)
 
         if not self._is_pdf_bytes(pdf_body):
+            if self._is_bot_page(self.html):
+                title = Selector(text=self.html).css("title::text").get() or ""
+                raise RuntimeError(
+                    f"Bot block: PDF request returned a verification page "
+                    f"(title={title[:80]})"
+                )
             raise RuntimeError(
                 "页面未返回有效 PDF（可能需登录或链接不可用）"
             )
@@ -1680,6 +1923,7 @@ class IOPScraper(BasePublisherScraper):
     # 浏览器失败时用 curl_cffi（带 TLS 指纹伪造）回退。
     http_fallback_mode = "curl_cffi"
     http_fallback_strategy = "fallback"
+    prefer_known_pdf_candidates = True
 
     def parse_page(self):
         """解析 IOP 论文页面。
@@ -1700,10 +1944,24 @@ class IOPScraper(BasePublisherScraper):
               因此使用 contains(@class, "article-text") 进行模糊匹配。
              - 提取后使用正则 re.sub(r"\\s+", " ", ...) 清理多余的空白字符。
 
-        Returns:
-            Paper: 包含提取元数据的 Paper 实例。
+        Returns
+        -------
+        Paper
+            包含提取元数据的 Paper 实例。
+
+        Raises
+        ------
+        PageParseError
+            页面是验证码或反爬验证页。
         """
         sel = Selector(text=self.html)
+
+        page_title = sel.css("title").xpath("string()").get() or ""
+        if self._is_bot_page(self.html, page_title):
+            raise PageParseError(
+                f"Bot block: IOP returned a verification page "
+                f"(title={page_title[:80]})"
+            )
 
         # ─── 从 <meta> 标签提取元数据 ───
         title = self._extract_meta(sel, "citation_title")

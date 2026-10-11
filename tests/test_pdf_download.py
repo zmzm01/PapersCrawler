@@ -10,11 +10,13 @@
 不启动真实浏览器，全部使用 mock。
 """
 
+import base64
 import os
 import sys
 
 import pytest
 from unittest.mock import MagicMock
+from types import SimpleNamespace
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
@@ -378,3 +380,200 @@ class TestFetchPagePrimaryBotCheck:
         scraper.fetch_page("https://example.com/paper")
 
         scraper.page.goto.assert_not_called()
+
+
+@pytest.mark.parametrize("transport", ["requests", "curl_cffi"])
+def test_http_200_captcha_is_rejected_with_response_evidence(
+    tmp_path, monkeypatch, caplog, transport,
+):
+    """Both HTTP transports reject a redirect to an HTTP 200 CAPTCHA."""
+    import logging
+
+    scraper = _make_scraper(BasePublisherScraper, tmp_path)
+    scraper.http_fallback_mode = transport
+    captcha = "<html><title>Radware Bot Manager Captcha</title></html>"
+    response = SimpleNamespace(
+        text=captcha, status_code=200,
+        url="https://validate.perfdrive.com/challenge/?token=private",
+        headers={"Content-Type": "text/html"},
+        raise_for_status=lambda: None,
+    )
+    if transport == "requests":
+        session = MagicMock()
+        session.get.return_value = response
+        monkeypatch.setattr("sources.publisher.py_requests.Session", lambda: session)
+    else:
+        monkeypatch.setitem(sys.modules, "curl_cffi", SimpleNamespace(
+            requests=SimpleNamespace(get=lambda *args, **kwargs: response),
+        ))
+
+    with caplog.at_level(logging.INFO, logger="sources.publisher"):
+        assert scraper._http_fetch("https://doi.org/10.1088/test") is False
+
+    assert scraper.html == captcha
+    assert scraper.last_page_diagnostics["http_status"] == 200
+    assert scraper.last_page_diagnostics["failure_kind"] == "bot_block"
+    assert "rejected bot page" in caplog.text
+    assert " OK:" not in caplog.text
+    assert "token=private" not in caplog.text
+
+
+def test_pdf_captcha_remains_explicit_bot_block(tmp_path, monkeypatch):
+    """Known PDF endpoints blocked by CAPTCHA report an access failure."""
+    scraper = _make_scraper(BasePublisherScraper, tmp_path)
+    scraper.page = _mock_page()
+
+    def blocked_response(*args, **kwargs):
+        scraper.html = "<html><title>Radware Bot Manager Captcha</title></html>"
+        return scraper.html.encode()
+
+    monkeypatch.setattr(scraper, "_http_get_with_cookies", blocked_response)
+    monkeypatch.setattr(scraper, "_context_request_get", blocked_response)
+    monkeypatch.setattr(scraper, "_browser_nav_download", blocked_response)
+
+    with pytest.raises(RuntimeError, match="Bot block: PDF request"):
+        scraper.download_pdf("https://iopscience.iop.org/article/10.1088/test/pdf")
+
+
+@pytest.mark.parametrize("delivery", ["inline_response", "attachment"])
+def test_browser_navigation_reads_inline_pdf_or_standard_download(
+    tmp_path, delivery,
+):
+    """Real Playwright responses and Download.path work without content()."""
+    scraper = _make_scraper(BasePublisherScraper, tmp_path)
+    pdf_url = "https://iopscience.iop.org/article/10.1088/test/pdf"
+    downloaded_file = tmp_path / "downloaded.pdf"
+    downloaded_file.write_bytes(PDF_BYTES)
+    listeners = {}
+    page = MagicMock()
+    page.on.side_effect = lambda event, listener: listeners.update({event: listener})
+    page.remove_listener.side_effect = lambda event, listener: listeners.pop(event)
+    page.wait_for_event.side_effect = AssertionError("No event wait is needed")
+
+    def navigate(*args, **kwargs):
+        if delivery == "attachment":
+            listeners["download"](SimpleNamespace(
+                path=lambda: downloaded_file, url=pdf_url,
+            ))
+            raise RuntimeError("Navigation interrupted by attachment download")
+        return SimpleNamespace(
+            headers={"content-type": "application/pdf"},
+            url=pdf_url, status=200, body=lambda: PDF_BYTES,
+        )
+
+    page.goto.side_effect = navigate
+    scraper.page = page
+
+    assert scraper._browser_nav_download(pdf_url) == PDF_BYTES
+    assert scraper.last_download_diagnostics["delivery"] == delivery
+    assert listeners == {}
+    page.wait_for_event.assert_not_called()
+
+
+@pytest.mark.parametrize("response_status,response_body", [
+    (200, PDF_BYTES),
+    (200, b"<html><title>Radware Bot Manager Captcha</title></html>"),
+    (403, PDF_BYTES),
+])
+def test_chromium_viewer_fetch_requires_success_and_pdf_bytes(
+    tmp_path, response_status, response_body,
+):
+    """Only a successful real PDF from the browser fetch may be accepted."""
+    scraper = _make_scraper(BasePublisherScraper, tmp_path)
+    pdf_url = "https://publisher.test/paper.pdf"
+    page = MagicMock()
+    embedder = (
+        '<link rel="stylesheet" href="chrome-extension://'
+        'mhjfbmdgcfjbbpaeojofohoefgiehjai/pdf_embedder.css">'
+    )
+    page.goto.return_value = SimpleNamespace(
+        headers={"content-type": "application/pdf"}, url=pdf_url,
+        status=200, body=lambda: embedder.encode(),
+    )
+    page.content.return_value = embedder
+    page.evaluate.return_value = {
+        "encoded": base64.b64encode(response_body).decode(),
+        "status": response_status,
+        "contentType": "application/pdf", "url": pdf_url,
+    }
+    scraper.page = page
+
+    result = scraper._browser_nav_download(pdf_url, timeout=30000)
+
+    if response_status == 200 and response_body == PDF_BYTES:
+        assert result == PDF_BYTES
+        assert scraper.last_download_diagnostics["delivery"] == "chromium_pdf_fetch"
+    else:
+        assert result is None
+    assert scraper.last_download_diagnostics["fetch_http_status"] == response_status
+    page.evaluate.assert_called_once()
+    assert 0 < page.evaluate.call_args.args[1]["timeoutMs"] <= 30000
+    assert page.evaluate.call_args.args[1]["url"] == pdf_url
+    page.wait_for_event.assert_not_called()
+    page.remove_listener.assert_called_once()
+
+
+def test_browser_pdf_content_type_does_not_accept_captcha_bytes(tmp_path):
+    """An application/pdf header is insufficient without a PDF signature."""
+    scraper = _make_scraper(BasePublisherScraper, tmp_path)
+    page = MagicMock()
+    page.goto.return_value = SimpleNamespace(
+        headers={"content-type": "application/pdf"},
+        url="https://publisher.test/pdf", status=200,
+        body=lambda: b"<html><title>Radware Bot Manager Captcha</title></html>",
+    )
+    scraper.page = page
+
+    assert scraper._browser_nav_download("https://publisher.test/pdf") is None
+    assert "Radware" in scraper.html
+    page.wait_for_event.assert_not_called()
+    page.remove_listener.assert_called_once()
+
+
+@pytest.mark.parametrize("builtin_viewer", [True, False])
+@pytest.mark.parametrize("body_unavailable", [True, False])
+def test_browser_navigation_reads_only_builtin_firefox_pdf_viewer(
+    tmp_path, builtin_viewer, body_unavailable,
+):
+    """An unreadable PDF response can be read from Firefox's PDF.js document."""
+    scraper = _make_scraper(BasePublisherScraper, tmp_path)
+    scraper.html = "<html><title>Radware Bot Manager Captcha</title></html>"
+    pdf_url = "https://iopscience.iop.org/article/10.1088/test/pdf"
+    listeners = {}
+    page = MagicMock()
+    page.on.side_effect = lambda event, listener: listeners.update({event: listener})
+    page.remove_listener.side_effect = lambda event, listener: listeners.pop(event)
+    page.content.return_value = (
+        '<script src="resource://pdf.js/web/viewer.mjs"></script>'
+        if builtin_viewer else '<script src="https://publisher.test/viewer.mjs"></script>'
+    ) + '<button id="downloadButton">Save</button>'
+
+    def unreadable_body():
+        if body_unavailable:
+            raise RuntimeError("Response body unavailable for PDF viewer")
+        return b""
+
+    page.goto.return_value = SimpleNamespace(
+        headers={"content-type": "application/pdf"}, url=pdf_url,
+        status=200, body=unreadable_body,
+    )
+    page.evaluate.return_value = base64.b64encode(PDF_BYTES).decode()
+    page.wait_for_event.side_effect = TimeoutError("No download event")
+    scraper.page = page
+
+    result = scraper._browser_nav_download(pdf_url)
+
+    if builtin_viewer:
+        assert result == PDF_BYTES
+        assert scraper.last_download_diagnostics["delivery"] == "firefox_pdf_viewer"
+        page.wait_for_function.assert_called_once()
+        page.evaluate.assert_called_once()
+        page.wait_for_event.assert_not_called()
+    else:
+        assert result is None
+        page.evaluate.assert_not_called()
+    if body_unavailable:
+        assert "unavailable" in scraper.last_download_diagnostics[
+            "response_body_error_message"
+        ]
+    assert listeners == {}

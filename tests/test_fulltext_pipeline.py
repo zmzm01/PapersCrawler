@@ -497,6 +497,87 @@ def test_phase_e2_parses_nature_page_before_downloading_pdf(monkeypatch, tmp_pat
     assert downloaded == [(pdf_url, page_url)]
 
 
+@pytest.mark.parametrize("blocked", [False, True])
+@pytest.mark.parametrize("prefer_known", [False, True])
+def test_phase_e2_uses_known_iop_pdf_without_landing_page_resolution(
+    db, tmp_path, monkeypatch, blocked, prefer_known,
+):
+    """CrossRef's IOP /pdf candidate survives an inaccessible article page."""
+    doi = "10.1088/1361-6587/aeb0c9"
+    article_url = "https://iopscience.iop.org/article/" + doi
+    pdf_url = article_url + "/pdf"
+    _paper(db, doi, publisher="iop", pdf_url="")
+    db.update_relevance_screen(doi, "A", "[]", "high", "candidate", "success", "now")
+    db.add_fulltext_locations(doi, [
+        {"url": article_url, "source": "crossref"},
+        {"url": pdf_url, "source": "crossref"},
+    ])
+    downloaded = []
+    fetched = []
+    discovered_pdf = pdf_url + "?fresh=1"
+
+    class FakeDownloader:
+        """Simulate an inaccessible landing page and an independent PDF."""
+
+        skip_phase_c_if_crossref_abstract = True
+        prefer_known_pdf_candidates = prefer_known
+
+        def __init__(self, _directory):
+            self.page = SimpleNamespace(wait_for_timeout=lambda _delay: None)
+
+        def start_browser(self, _proxy, backend=None):
+            self.browser_backend = backend
+
+        def fetch_page(self, *args, **kwargs):
+            fetched.append(args[0])
+
+        def parse_page(self):
+            return SimpleNamespace(pdf_url=discovered_pdf)
+
+        def download_pdf(self, url, page_url=None):
+            downloaded.append(url)
+            if blocked:
+                raise RuntimeError("Bot block: PDF request returned a verification page")
+            return b"%PDF-1.7\nIOP paper"
+
+        def close(self):
+            return None
+
+    class FakeParser:
+        """Write a parse marker after a verified PDF download."""
+
+        def __init__(self, _token):
+            return None
+
+        def parse_pdf(self, _pdf_path, output_dir):
+            output_dir.mkdir(parents=True, exist_ok=True)
+            (output_dir / "full.md").write_text("# IOP paper", encoding="utf-8")
+            return output_dir
+
+    monkeypatch.setattr(phase_e2_module, "MINERU_OUTPUT_DIR", tmp_path / "mineru")
+    monkeypatch.setattr(phase_e2_module, "BROWSER_SESSION_DIR", tmp_path / "sessions")
+    monkeypatch.setattr(phase_e2_module, "MinerUParser", FakeParser)
+    monkeypatch.setitem(phase_e2_module.SCRAPER_MAP, "iop", (FakeDownloader, None, None))
+    for key, value in {
+        "SKIP_PHASE_E2": False, "MINERU_TOKEN": "test-token",
+        "PUBLISHER_SKIP_IF_CROSSREF_ABSTRACT": True,
+        "BROWSER_FALLBACK_ON_TASK_FAILURE": False,
+        "FULLTEXT_DOWNLOAD_DELAY_MIN": 0, "FULLTEXT_DOWNLOAD_DELAY_MAX": 0,
+    }.items():
+        monkeypatch.setattr(phase_e2_module.CFG, key, value)
+
+    phase_e2_module.phase_e2_mineru(db)
+
+    assert downloaded == [pdf_url if prefer_known else discovered_pdf]
+    assert len(fetched) == (0 if prefer_known else 1)
+    row = db.conn.execute("SELECT * FROM papers WHERE doi = ?", (doi,)).fetchone()
+    assert row["mineru_parse_status"] == ("failed" if blocked else "success")
+    if blocked:
+        assert "Bot block" in row["mineru_parse_error"]
+        assert "No PDF URL" not in row["mineru_parse_error"]
+    assert db.conn.execute("SELECT COUNT(*) FROM fulltext_download_events").fetchone()[0] == 1
+
+
 def test_phase_e2_saves_html_snapshot_on_download_failure(monkeypatch, tmp_path):
     """E2 download failures retain the page HTML for later diagnosis."""
     row = {

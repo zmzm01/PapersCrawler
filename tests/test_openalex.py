@@ -131,6 +131,9 @@ def test_fulltext_candidates_prefer_crossref_then_openalex(tmp_path):
         ("https://www.cambridge.org/content/view/x.pdf/div-title", True),
         ("https://www.science.org/doi/pdf/10.1126/test?download=true", True),
         ("https://doi.org/10.1038/s41467-026-77754-z", False),
+        ("https://iopscience.iop.org/article/10.1088/1361-6587/aeb0c9", False),
+        ("https://iopscience.iop.org/article/10.1088/1361-6587/aeb0c9/pdf", True),
+        ("https://iopscience.iop.org/article/10.1088/1361-6587/aeb0c9/pdf/", True),
     ],
 )
 def test_probable_pdf_url_distinguishes_landing_pages(url, expected):

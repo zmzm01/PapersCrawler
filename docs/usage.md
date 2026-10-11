@@ -298,8 +298,12 @@ Phase C 默认对所有 Publisher 生效：只要 CrossRef 已成功返回非空
 Publisher 必须依赖页面元数据，可在对应 Scraper 类中关闭该能力。
 
 E2 延迟访问时不会把 CrossRef/OpenAlex 返回的文章页或 DOI 页当作 PDF。若数据库没有
-`pdf_url`，会先交给对应 Publisher Scraper 解析页面下载链接；Nature Article in Press
-页面可能返回带 `_reference.pdf` 后缀的 PDF，这是已接收但尚未最终定稿的版本。
+`pdf_url`，默认交给对应 Publisher Scraper 解析页面下载链接；IOP 在 CrossRef/OpenAlex
+已经提供明确 PDF 候选时优先尝试该地址，包括末尾 `/pdf`，避免文章页受阻导致已知地址
+被丢弃。Nature Article in Press 页面可能返回带 `_reference.pdf` 后缀的 PDF，这是已接收
+但尚未最终定稿的版本。浏览器最终兜底支持直接读取内联 PDF 响应与附件下载文件；Firefox
+内置查看器的响应正文不可读时，从 PDF.js 已加载文档读取完整字节。这些路径
+都校验 `%PDF-` 文件头；HTTP 200 验证码页不会记作 HTTP 回退成功。
 
 Bot Manager、验证码等反爬页面会被标记为 `bot_block`，记录连续失败次数和下一次重试时间。
 daily 的自动重置只处理冷却已结束且尚未达到 `source_access.bot_max_retries` 的记录；达到上限后
@@ -706,6 +710,7 @@ recipients:
 | `reset_pipeline.py` | 重置 CrossRef、Publisher、MinerU、相关性、总结或报告状态 |
 | `preview_report.py` | 生成不改数据库的 JSON + Markdown 报告预览，可选公开导出 |
 | `log_report.py` | 统计、筛选和查看 WARNING/ERROR 日志 |
+| `diagnose_iop.py` | 只读汇总 IOP PDF 候选、错误快照及可选实时访问结果 |
 | `keyword_audit.py` | 校验关键词目录并统计语料中的术语命中 |
 | `sample_relevance_audit.py` | 从旧摘要分类确定性分层抽样，导出 JSONL，并可注册 WebUI 抽查 cohort |
 | `evaluate_relevance.py` | 计算 benchmark 或人工审核集的相关性指标 |
@@ -727,6 +732,61 @@ recipients:
 `schedule_daily.py` 和 `schedule_weekly.py`，不要再使用旧路径。
 包装脚本默认调用仓库中的 `.venv/bin/python`，其他 conda/venv 环境可设置
 `PAPERSCRAWLER_PYTHON=/path/to/env/bin/python`；daily 脚本检测到 `xvfb-run` 时会自动使用它。
+
+### IOP PDF 诊断
+
+`tools/diagnose_iop.py` 默认只读检查 1–3 个 IOP DOI 的数据库候选与历史错误快照，
+区分有 PDF 地址但访问受阻、候选被识别规则排除和未发现 PDF 地址。
+可选实时 HTTP 或浏览器检查写入独立诊断目录，不修改论文状态、不占生产下载配额，
+不调用 MinerU、不发送通知；浏览器使用独立 profile，结果包含页面标题、DOI、PDF
+地址、阻断分类及有效 PDF 校验，不能只凭 HTTP 200 判断访问成功。
+
+```bash
+# 只读检查状态、CrossRef/OpenAlex 候选与历史快照，不联网
+.venv/bin/python tools/diagnose_iop.py \
+  --doi 10.1088/1361-6587/aeb0c9 --doi 10.1088/1361-6587/aeacba
+
+# HTTP 对照 DOI、文章页、PDF，保存响应状态、重定向及 HTML 快照
+.venv/bin/python tools/diagnose_iop.py --doi 10.1088/1361-6587/aeb0c9 --http
+
+# 优先使用 Camoufox；--browser 不带值也默认选择 Camoufox
+xvfb-run -a .venv/bin/python tools/diagnose_iop.py \
+  --doi 10.1088/1361-6587/aeb0c9 --browser camoufox
+```
+
+`--route configured`（默认）使用当前 IOP 来源代理配置，未配置时不显式传入代理；
+`--route no-proxy` 明确不传入代理，`--route fallback-proxy` 临时使用已配置的
+`source_access.fallback_proxy_url` 做对照，均不写配置。HTTP 对照使用新 requests Session
+且 `trust_env=False`；浏览器页面的既有 curl_cffi 回退仍继承环境代理，JSON 会注明环境
+代理是否存在及 curl_cffi 是否安装。不能据此推断 cron 的环境或实际出口。
+
+`--timeout` 控制 HTTP 单次超时（默认 30 秒，范围 1–120），`--wait-ms` 控制浏览器
+导航后的页面等待（默认 30000 毫秒，范围 0–60000）；浏览器页面总预算仍遵循配置。
+`--browser cloakbrowser` 可显式测试备用后端。浏览器访问后会验证页面提供的 PDF 地址，
+若页面被拦则单独验证 IOP 标准 `/pdf` 端点；该诊断端点不会写回数据库。
+加 `--pdf-only` 可跳过文章页与预热，直接通过指定浏览器导航验证 `/pdf` 端点，
+用于文章页反复验证码、需要单独检查 PDF 导航/查看器的场景；须同时指定 `--browser`。
+`--db`、`--snapshot-dir` 可分别覆盖只读数据库和历史快照目录，`--output-root` 可覆盖
+默认 `data/diagnostics/iop/` 输出根目录，每次创建独立 `run-*` 子目录及 profile。
+
+`results.json` 记录候选的 `recognized_as_pdf`、历史快照分类、实时页面与 PDF 结果。
+浏览器成功获取的 PDF 保存在同一运行目录，记录路径、字节数和 SHA-256 便于复核。
+PDF 下载诊断包含状态、内容类型和 `delivery`（`inline_response` / `attachment` /
+`firefox_pdf_viewer` / `chromium_pdf_fetch`）。Chromium 原生查看器可能只给出占位 HTML；
+确认查看器后从同一浏览器页面 fetch 最终 PDF 地址，记录响应状态/类型并校验实际文件字节。
+`bot_block` 表示验证码阻断，`doi_mismatch` 表示页面 DOI 与请求不符；PDF 下载失败
+独立记作 `download_failed`，不能把 PDF 查看器缺少文章元数据误记作没有 PDF 地址。
+JSON URL 会移除凭据和查询参数，异常保留脱敏详情；失败下载页面另存 HTML。
+退出码 0 表示证据收集完成，不表示出版社访问成功。
+
+下载路径本身可用真实 Camoufox 和仅监听本机的 PDF 服务验证，不访问出版社、数据库或
+MinerU：`xvfb-run -a .venv/bin/python tests/real/check_browser_pdf_download.py`。
+它检查内联正文、Firefox 查看器文档数据、附件及 HTTP 200 验证码，并将结果保存到
+`data/diagnostics/browser-pdf.json`（`--output` 可覆盖）。查看器项人为模拟导航正文不可读，
+文档读取和附件下载事件均来自真实浏览器；这不代表当前 IOP 请求能够通过验证码。
+若 PDF 诊断报告 `response_body_error_message` 含 `evicted`，表示浏览器已淘汰导航正文；
+Firefox 查看器读取会继续尝试，并以 `delivery=firefox_pdf_viewer` 记录成功。10/11 已通过
+这条路径验证 `aeb0c9` 的 30 页完整 PDF，详见 [调查记录](reviews/2026-10-11-iop-pdf.md)。
 
 ### `run_pipeline.py`
 

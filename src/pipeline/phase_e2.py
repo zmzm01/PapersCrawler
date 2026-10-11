@@ -135,6 +135,8 @@ def _switch_downloader_backend(db, publisher, downloader, downloader_class,
 def _failure_kind(error):
     """Classify a download error for audit and future retry policy."""
     message = str(error).lower()
+    if "bot block" in message or "captcha" in message:
+        return "bot_block"
     if "accepted paper" in message or "not_yet_published" in message:
         return "not_yet_published"
     if "403" in message or "401" in message or "login" in message:
@@ -370,6 +372,13 @@ def phase_e2_mineru(db):
         lazy_pending = [
             p for p in group
             if not p["pdf_url"]
+            and not (
+                getattr(scraper_class, "prefer_known_pdf_candidates", False)
+                and any(
+                    is_probable_pdf_url(candidate.get("url"))
+                    for candidate in p.get("_pdf_candidates", [])
+                )
+            )
             and not _is_valid_pdf_file(
                 MINERU_OUTPUT_DIR
                 / p["doi"].replace("/", "_").replace("\\", "_")
