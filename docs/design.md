@@ -505,3 +505,9 @@ SQLite 数据库、报告输出和其他运行时文件由 `.gitignore` 排除�
 `PoolBrowser` 复用成功浏览器；切换节点前关闭旧浏览器和专用 Mihomo 的旧连接。profile 按来源/节点/后端隔离并保留，不沿用普通 scraper 关闭时删除 profile 的行为。每篇最多 2 个节点，各最多 80 秒，并受全局单篇预算约束；启动后端回退也计入预算，池路径替代旧的普通重试/固定代理回退组合。每 2 秒观察当前页面，以 HTTP 200、目标 DOI 与非空摘要判就绪，不执行固定 45 秒等待。导航停留在旧页时不读取旧 HTML。成功写回、Accepted Paper 和非研究论文处置沿用 Phase C 规则，最终论文失败只记一次；节点挑战冷却不等于论文 Bot 冷却。
 
 `browser_backend_events` 兼容迁移增加可空 `node_id TEXT`、`switch_reason TEXT`，`proxy_route=phase_c_pool`，节点回退为 `fallback_kind=pool_node`。诊断 CLI 使用独立运行目录，记录脱敏 JSON，不连接论文数据库、不发通知。E2 不读取池配置：Optica 继续使用显式来源代理，其他来源保持机构访问。
+
+### 发布说明（2026-11-01）
+
+公开站点以独立、版本管理的公告数据维护缺期说明。统一 `/notices/` 页面按期次排序；归档合并公告与报告，同日期以真实报告为主并提供说明入口。状态由人工维护，公告不计入报告数量，不修改报告归属。实现前确认采用文件编辑与统一说明页，不自动推断缺期。
+
+公告数据契约：reportDate、status（delayed/recovering/resolved）、updatedAt、summary、cause、impact、progress，以及可选 relatedReportId。构建验证真实日期、唯一期次、非空文字和站内关联 ID。静态归档以期次日期合并记录；已有对应 papers-YYYYMMDD 报告时隐藏占位卡并附说明链接。说明页优先链接显式关联报告，否则链接同日期报告。纯文本由 Astro 转义，日期按原日期字符串展示，无时区换日。导航与页脚提供统一入口；正常空期不自动生成公告。

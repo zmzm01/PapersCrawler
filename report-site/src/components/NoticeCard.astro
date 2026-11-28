@@ -1,0 +1,19 @@
+---
+import { noticeUrl, statusLabels, type PublicationNotice } from '../lib/publication-notices';
+interface Props { notice: PublicationNotice; }
+const { notice } = Astro.props;
+---
+<article class="notice-card">
+	<p class="notice-status">发布说明 · {statusLabels[notice.status]}</p>
+	<h3><a href={noticeUrl(notice)}>{notice.reportDate} 文献周报</a></h3>
+	<p>{notice.summary}</p>
+	<a href={noticeUrl(notice)} aria-label={`查看 ${notice.reportDate} 发布说明`}>查看发布说明 →</a>
+</article>
+<style>
+	.notice-card { background: var(--surface); border: 1px solid var(--line); border-left: 4px solid #a77325; border-radius: .7rem; padding: 1.5rem; overflow-wrap: anywhere; }
+	.notice-status { color: #79511c; font-weight: 700; margin: 0; }
+	h3 { font-family: var(--display); font-size: 1.65rem; line-height: 1.3; margin: .8rem 0; }
+	h3 a { text-decoration: none; }
+	article > p:not(.notice-status) { color: var(--muted); }
+	article > a { color: var(--accent); font-weight: 700; }
+</style>

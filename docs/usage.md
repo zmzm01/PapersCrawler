@@ -1257,3 +1257,24 @@ xvfb-run -a .venv/bin/python tools/phase_c_pool.py diagnose --max-nodes 3 \
 浏览器审计新增 `node_id`、`switch_reason`；通知中的最终失败项仍按论文计数。节点配置、密码与控制 API 密钥不输出到诊断和通知，私有运行目录不纳入 Git。关闭池开关即可回退，不自动清理保存的 profile；需要清理时先停止 Phase C/诊断并备份对应运行目录。
 
 2026-09-20 本机 APS 试点已验证 MESL 的首个候选节点连续访问三篇此前失败论文；模板默认仍关闭。生产启用不会自动重置既有论文冷却。
+
+### 人工维护发布说明
+
+公开站点的发布说明通过 `report-site/src/data/publication-notices.json` 维护，修改后重新构建发布。状态及后续报告链接均由维护者核实后更新，不从日志自动推断。
+
+公告文件为 JSON 数组，每个期次最多一条。必填字段：
+
+| 字段 | 内容 |
+|------|------|
+| `reportDate` | 受影响周报日期，`YYYY-MM-DD` |
+| `status` | `delayed` 发布延迟、`recovering` 恢复处理中、`resolved` 已恢复 |
+| `updatedAt` | 人工核实后的更新日期，`YYYY-MM-DD` |
+| `summary` | 归档卡片与说明页的简述 |
+| `cause` / `impact` / `progress` | 原因、影响和处理进展，均为普通文本 |
+| `relatedReportId` | 可选，已经存在的公开报告 ID，例如 `papers-20261101` |
+
+1. 新增或修改公告，更新状态、进展与 `updatedAt`。公开说明使用经核实的文字，不粘贴凭证或原始日志。
+2. 补发或合并到后续报告后，将状态改为 `resolved`，并填写已存在的关联报告 ID。未指定关联 ID 时，页面自动寻找同日期报告。
+3. 在 `report-site/` 运行 `npm run check` 和 `npm run build`，本地预览 `/notices/` 和归档卡片；随后使用现有部署命令发布。
+
+公告按期次日期倒序展示，固定链接为 `/notices/#notice-YYYYMMDD`。同日期已有真实报告时，仅保留报告卡片并附说明链接；历史公告仍保留。公告不增加报告数量，空数组显示“暂无发布异常说明”。重复期次、无效日期、非法状态、空必填文字及不存在的关联报告会使构建失败。公告文件独立于生成报告目录，不会被报告导出覆盖。公告状态不会随补跑自动改变，维护者需在核实后更新。

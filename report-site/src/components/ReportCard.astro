@@ -1,8 +1,8 @@
 ---
 import { formatDate, reportDisplayTitle, reportUrl, type PublicReport, contentItems, contentText } from '../lib/reports';
 
-interface Props { report: PublicReport; }
-const { report } = Astro.props;
+interface Props { report: PublicReport; noticeHref?: string; }
+const { report, noticeHref } = Astro.props;
 const papers = contentItems(report.content, 'papers');
 const counts = ['A', 'B', 'C'].map((category) => ({ category, count: papers.filter((paper) => contentText(paper, 'relevanceCategory') === category).length }));
 const categoryLabels: Record<string, string> = { A: '核心', B: '扩展', C: '观察' };
@@ -16,6 +16,7 @@ const corePaper = papers.find((paper) => contentText(paper, 'relevanceCategory')
 	</div>
 	<h3><a href={reportUrl(report)}>{reportDisplayTitle(report)}</a></h3>
 	<p class="card-summary">{report.summary}</p>
+	{noticeHref && <p><a href={noticeHref}>本期发布说明</a></p>}
 	{corePaper && <p class="core-highlight"><strong>本期核心：</strong>{contentText(corePaper, 'title')}</p>}
 	<div class="card-bottom">
 		<div class="card-tags">

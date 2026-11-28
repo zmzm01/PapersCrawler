@@ -38,6 +38,7 @@ const currentYear = new Date().getFullYear();
 				<a class="brand" href="/">PapersCrawler</a>
 				<div class="site-links">
 					<a href="/" aria-current={Astro.url.pathname === '/' ? 'page' : undefined}>报告归档</a>
+					<a href="/notices/" aria-current={Astro.url.pathname === '/notices/' ? 'page' : undefined}>发布说明</a>
 					<a href="/methodology/" aria-current={Astro.url.pathname === '/methodology/' ? 'page' : undefined}>报告方法</a>
 				</div>
 			</nav>
@@ -47,6 +48,7 @@ const currentYear = new Date().getFullYear();
 			<span>© {currentYear} PapersCrawler</span>
 			<a href="/">报告归档</a>
 			<a href="/methodology/">报告方法</a>
+			<a href="/notices/">发布说明</a>
 		</footer>
 	</body>
 </html>
@@ -267,4 +269,8 @@ const currentYear = new Date().getFullYear();
 		.paper-details { display: block; }
 		.paper-details:not([open]) > :not(summary) { display: block; }
 	}
+</style>
+
+<style is:global>
+@media (max-width: 480px) { .site-nav { gap: .6rem; flex-wrap: wrap; padding-block: .7rem; } .site-links { flex-wrap: wrap; gap: .8rem; } footer { flex-wrap: wrap; } }
 </style>

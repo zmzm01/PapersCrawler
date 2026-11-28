@@ -1,9 +1,14 @@
 ---
 import Layout from '../layouts/Layout.astro';
 import ReportCard from '../components/ReportCard.astro';
+import NoticeCard from '../components/NoticeCard.astro';
+import noticesData from '../data/publication-notices.json';
+import { parseNotices, archiveEntries, noticeUrl } from '../lib/publication-notices';
 import { contentText, getReports } from '../lib/reports';
 
 const reports = getReports();
+const notices = parseNotices(noticesData, reports);
+const entries = archiveEntries(reports, notices);
 const latest = reports[0];
 const latestHeader = latest ? recordHeader(latest.content.header) : undefined;
 const sortNote = latestHeader ? contentText(latestHeader, 'sortNote') : undefined;
@@ -36,7 +41,7 @@ function headerText(item: Record<string, unknown>, key: string): string {
 	<section aria-labelledby="archive-title">
 		<div class="archive-heading"><h2 id="archive-title">报告归档</h2><span class="report-count">{reports.length} 期报告</span></div>
 		<div class="report-list">
-			{reports.length > 0 ? reports.map((report) => <ReportCard report={report} />) : <p class="empty">暂无公开报告。完成一次 Phase G 后重新导出并构建站点即可。</p>}
+			{entries.length > 0 ? entries.map(({ report, notice }) => report ? <ReportCard report={report} noticeHref={notice ? noticeUrl(notice) : undefined} /> : notice ? <NoticeCard notice={notice} /> : null) : <p class="empty">暂无公开报告。完成一次 Phase G 后重新导出并构建站点即可。</p>}
 		</div>
 	</section>
 </Layout>

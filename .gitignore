@@ -45,3 +45,8 @@ report-site/src/generated-reports.ts
 report-site/src/data/methodology.json
 report-site/src/generated-methodology.ts
 report-site/public/downloads/
+
+# Public publication notices are hand-maintained source, unlike report exports.
+!report-site/src/data/
+report-site/src/data/*
+!report-site/src/data/publication-notices.json

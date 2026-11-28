@@ -1,0 +1,36 @@
+---
+import Layout from '../layouts/Layout.astro';
+import data from '../data/publication-notices.json';
+import { getReports, reportUrl } from '../lib/reports';
+import { parseNotices, noticeUrl, originalReport, statusLabels } from '../lib/publication-notices';
+const reports = getReports();
+const notices = parseNotices(data, reports);
+---
+<Layout title="发布说明 · PapersCrawler" description="文献周报发布异常、处理进展与后续报告说明。">
+	<section class="page-hero"><p class="eyebrow">PUBLICATION NOTICES</p><h1>发布说明</h1><p class="intro">记录文献周报的发布异常、处理进展与后续安排。信息经核实后由维护者更新。</p></section>
+	<div class="notices">
+		{notices.length === 0 && <p class="empty">暂无发布异常说明。</p>}
+		{notices.map(notice => {
+			const related = notice.relatedReportId ? reports.find(report => report.id === notice.relatedReportId) : originalReport(notice, reports);
+			return <article id={noticeUrl(notice).split('#')[1]}>
+				<p class="status">{statusLabels[notice.status]}</p>
+				<h2>{notice.reportDate} 文献周报发布说明</h2>
+				<p class="updated">最后更新：<time datetime={notice.updatedAt}>{notice.updatedAt}</time></p>
+				<p>{notice.summary}</p>
+				<dl>{[['原因', notice.cause], ['影响', notice.impact], ['处理进展', notice.progress]].map(([label, text]) => <div><dt>{label}</dt><dd>{text}</dd></div>)}</dl>
+				{related && <p><a href={reportUrl(related)}>查看相关报告 →</a></p>}
+			</article>;
+		})}
+	</div>
+	<a href="/">← 返回报告归档</a>
+</Layout>
+<style>
+	.notices { margin-block: 2rem; display: grid; gap: 1.5rem; }
+	article { background: var(--surface); border: 1px solid var(--line); border-radius: .7rem; padding: clamp(1rem, 3vw, 2rem); overflow-wrap: anywhere; }
+	h2 { font-family: var(--display); font-size: clamp(1.35rem, 4vw, 1.8rem); line-height: 1.4; margin: .7rem 0; }
+	.status { color: #79511c; font-weight: 700; margin: 0; }
+	.updated { color: var(--muted); font-size: .85rem; }
+	dl div + div { margin-top: 1rem; }
+	dt { font-weight: 700; color: var(--accent); }
+	dd { margin: .25rem 0 0; }
+</style>

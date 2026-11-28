@@ -56,6 +56,7 @@ Camoufox 配对的浏览器构建并检查 Cloakbrowser 浏览器更新，详见
 - **可验证公式与印刷级 PDF**：FormulaFixer 先为裸公式添加数学模式包裹，再执行可配置的 KaTeX 校验与 LLM 修复；Markdown 可离线预渲染为静态 KaTeX HTML，再由 Prince 生成 PDF（免费版带水印）
 - **多协议 LLM 接入**：按角色支持 Chat Completions、OpenAI Responses 和 Anthropic Messages；可接入 Command Code、OpenCode Zen 等 OpenAI-compatible 网关及其模型，并兼容模型偶发的 Markdown/JSON 格式包装；FormulaFixer 使用独立模型和并发池
 - **公开报告导出**：`tools/export_public_reports.py` 将报告 sidecar 导出为静态站点可消费的 JSON
+- **发布说明**：缺期卡片链接到统一说明页，人工维护异常原因、恢复进展和后续报告入口
 - **历史周报重建**：`tools/rebuild_historical_reports.py` 可跨 `legacy/auto` 按相邻报告日期重建全部历史周报；累计首期仅保留 A/B，其余各期同时收录 C 类邻近观察
 - **公开报告站点**：`report-site/` 使用 Astro 静态构建并发布至 Cloudflare Pages，支持报告内搜索/分类过滤、移动端快捷目录、阅读进度、复制链接、静态 KaTeX 公式和公开 Markdown 下载；自动报告和公开历史归档可见，组内特别报告保持隔离
 - **可检查的静态公式渲染**：Markdown/KaTeX/Prince 脚本带 JSDoc 类型约束，可纳入 Astro 类型检查
