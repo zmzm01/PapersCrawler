@@ -26,7 +26,7 @@ const generatedLabel = methodology.generatedAt && !Number.isNaN(generatedDate.va
 			<ol class="workflow">
 				<li><strong>收集与补全</strong><span>汇集论文元数据、原文摘要和可用全文。</span></li>
 				<li><strong>相关性筛选</strong><span>先基于标题与摘要筛选，再结合全文确认；A/B 是推荐，C 作为邻近观察。</span></li>
-				<li><strong>全文总结</strong><span>仅对正式推荐论文调用 LLM，按固定字段提取动机、方法、结果、局限与启示。</span></li>
+				<li><strong>全文总结</strong><span>为通过全文终审且符合收录规则的 A/B/C 生成中文解读。C 类缺少 AI 总结时展示原文摘要。</span></li>
 				<li><strong>校验与发布</strong><span>检查 JSON 结构和公式，隐藏没有实质内容的字段，再生成报告。</span></li>
 			</ol>
 			<p class="boundary-note">相关性说明只公开流程原则。本页不包含研究范围词表、完整筛选 Prompt、模型配置、论文实例或组内数据。</p>
@@ -36,12 +36,9 @@ const generatedLabel = methodology.generatedAt && !Number.isNaN(generatedDate.va
 			<p class="section-kicker">OUTPUT</p>
 			<h2 id="fields-title">总结包含什么</h2>
 			<div class="field-grid">
-				<div><strong>一句话结论</strong><span>方法、问题和核心结论的压缩概览。</span></div>
-				<div><strong>研究动机</strong><span>背景、已有缺口和论文目标。</span></div>
-				<div><strong>方法与设置</strong><span>实验、模拟或理论方法及关键参数。</span></div>
-				<div><strong>结果与物理</strong><span>主要发现、证据和物理解释。</span></div>
-				<div><strong>局限与边界</strong><span>正文支持的局限及其影响。</span></div>
-				<div><strong>主要启示</strong><span>贡献和可能的物理或应用意义。</span></div>
+				<div><strong>一句话结论</strong><span>论文最重要的发现及理解它所需的信息。</span></div>
+				<div><strong>速读要点</strong><span>按论文内容组织发现、证据或成立条件。</span></div>
+				<div><strong>详细解读</strong><span>按需补充数据、机制、假设或适用边界。</span></div>
 			</div>
 		</section>
 

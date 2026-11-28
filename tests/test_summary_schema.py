@@ -1,6 +1,7 @@
 """Tests for the canonical Phase F summary schema."""
 
 from processors.summary_schema import (
+    LEGACY_SUMMARY_SCHEMA_VERSION,
     SUMMARY_SCHEMA_VERSION,
     normalize_summary,
     repair_llm_text_artifacts,
@@ -34,13 +35,37 @@ def test_legacy_summary_is_normalized_to_keyed_sections():
         "take_home_message": "贡献和局限",
     })
 
-    assert summary["schema_version"] == SUMMARY_SCHEMA_VERSION
+    assert summary["schema_version"] == LEGACY_SUMMARY_SCHEMA_VERSION
     assert summary["motivation_and_goal"]["background"] == "背景和目标"
     assert [item["key"] for item in summary["main_results_and_physics"]] == [
         "result_1", "result_2",
     ]
     assert summary["main_results_and_physics"][1]["title"] == "结果二"
     assert summary["limitations"] == []
+
+
+def test_adaptive_summary_accepts_meaningful_highlights_and_optional_details():
+    """Filter empty and malformed sections without changing meaningful order."""
+    response = {
+        "schema_version": SUMMARY_SCHEMA_VERSION,
+        "one_sentence": "边界散射控制衰减。",
+        "highlights": [
+            {"title": "未提供", "text": "placeholder"},
+            {"title": "衰减变化", "text": r"尺度为 $x^2$。"},
+            {"title": "测量条件", "text": "给出适用温度。"},
+            {"title": "伪数据", "text": {"key": "value"}},
+        ],
+    }
+    normalized = normalize_summary(response)
+    assert normalized["highlights"] == [
+        {"title": "衰减变化", "text": r"尺度为 \(x^2\)。"},
+        {"title": "测量条件", "text": "给出适用温度。"},
+    ]
+    assert normalized["detail_sections"] == []
+    assert summary_quality_issues(response) == []
+    assert len(summary_quality_issues({
+        **response, "one_sentence": {"value": "fake"}, "highlights": [],
+    })) == 2
 
 
 def test_structured_summary_preserves_result_keys():

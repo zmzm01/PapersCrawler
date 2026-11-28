@@ -6,7 +6,7 @@ from processors.public_report import (
     PUBLIC_REPORT_SCHEMA_VERSION,
     build_public_report,
 )
-from processors.summary_schema import SUMMARY_SCHEMA_VERSION
+from processors.summary_schema import LEGACY_SUMMARY_SCHEMA_VERSION, SUMMARY_SCHEMA_VERSION
 
 
 def test_public_report_keeps_a_before_b_before_c_and_uses_public_fields():
@@ -40,9 +40,32 @@ def test_public_report_separates_envelope_and_summary_versions():
     paper = payload["content"]["papers"][0]
     assert payload["schemaVersion"] == PUBLIC_REPORT_SCHEMA_VERSION
     assert payload["summarySchemaVersion"] == SUMMARY_SCHEMA_VERSION
-    assert paper["summary"]["schema_version"] == SUMMARY_SCHEMA_VERSION
+    assert paper["summary"]["schema_version"] == LEGACY_SUMMARY_SCHEMA_VERSION
     assert paper["summary"]["limitations"][0]["key"] == "sample_scope"
     assert paper["sections"]["limitations"] == paper["summary"]["limitations"]
+
+
+def test_public_report_keeps_adaptive_and_legacy_summaries_separate():
+    """Publish canonical v4 fields and hide stale data on failed rows."""
+    summary = {
+        "schema_version": SUMMARY_SCHEMA_VERSION,
+        "one_sentence": "速读结论",
+        "highlights": [{"title": "高速测量", "text": "新装置支持高速采样。"}],
+        "detail_sections": [],
+    }
+    report = build_public_report([
+        {"title": "A", "relevance_category": "A", "one_sentence": "旧结论"},
+        {"title": "C", "relevance_category": "C", "summary": summary},
+        {"title": "C fallback", "relevance_category": "C", "summary": summary,
+         "has_full_summary": False, "abstract": "Original abstract"},
+    ], "20261128")
+    legacy, adaptive, fallback = report["content"]["papers"]
+    assert legacy["summary"]["schema_version"] == LEGACY_SUMMARY_SCHEMA_VERSION
+    assert adaptive["summary"] == summary
+    assert adaptive["oneSentence"] == "速读结论"
+    assert fallback["summary"] == {}
+    assert fallback["oneSentence"] == ""
+    assert fallback["abstract"] == "Original abstract"
 
 
 def test_public_report_omits_exact_placeholder_fields():

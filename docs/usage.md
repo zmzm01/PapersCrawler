@@ -259,7 +259,7 @@ WebUI 默认以中文显示。左侧导航可切换 English；桌面端保持侧
 
 审核队列只显示 E3 已完成全文终审的论文：`llm_relevance_status=success` 且 `llm_relevance_basis=fulltext`。默认首先显示触发过 `C → A/B` 独立复核的记录，其后是未审核 B/中置信度、其他初筛/终审分歧和 A/中置信度记录。详情页展示初筛模型、全文主判模型、复核模型和复核前类别；旧记录无法可靠回填时显示 `—`。
 
-审核提交会向 `relevance_reviews` 追加 A/B/C/D/uncertain、备注、审核人和 LLM 快照；快照包含当时的分类、confidence、初筛模型、全文模型和复核模型，后续重跑不会改写历史审核来源。最新人工审核结果作为有效相关性分类，覆盖 E3 的 LLM 分类：人工 A/B 可进入 Phase F 总结和报告；人工 C 不进入总结，但可按启用日期作为轻量邻近观察入报；人工 D/uncertain 会阻止后续进入报告。未审核时仍使用 E3 分类。原始 LLM 字段保留用于追溯。审核 API 只接受 E3 全文终审成功的论文；`uncertain` 会按数据库 schema 保存为小写。
+审核提交会向 `relevance_reviews` 追加 A/B/C/D/uncertain、备注、审核人和 LLM 快照；快照包含当时的分类、confidence、初筛模型、全文模型和复核模型，后续重跑不会改写历史审核来源。最新人工审核结果作为有效相关性分类，覆盖 E3 的 LLM 分类：人工 A/B 可进入 Phase F 总结，成功后可入报。人工 C 按启用日期作为邻近观察进入总结及报告，缺少总结时可展示原文摘要。人工 D/uncertain 会阻止后续进入报告。未审核时仍使用 E3 分类。原始 LLM 字段保留用于追溯。审核 API 只接受 E3 全文终审成功的论文；`uncertain` 会按数据库 schema 保存为小写。
 
 审核页上方可切换“全文终审”和“摘要随机抽查”，并可随机进入一篇待审论文或在保存后直接跳到下一篇。摘要抽查保存到独立的 `relevance_audit_reviews`，不会覆盖有效相关性分类，也不会使抽查中改判的 A/B 直接进入总结或报告。
 
@@ -703,17 +703,11 @@ PYTHONPATH=src /path/to/paperscrawler-venv/bin/python \
 
 ### Prompt
 
+新版论文总结采用与论文内容匹配的速读要点和可选详解。C 类缺少有效总结时，报告在速读位置展示原文摘要。
+
 `configs/prompts/relevance.yaml`、`summary.yaml`、`fix.yaml` 分别对应 E/E3、F 和公式修复。文件缺失时使用 `src/config.py` 的内置后备值。相关性有三个模型角色：`llm.relevance` 为初筛，`llm.fulltext_relevance` 负责 E3 全文主判，`llm.relevance_escalation` 在 `enabled: true` 且类别变化命中 `transitions` 时做独立复核。当前实际配置覆盖全部 A/B ↔ C/D 变化，不依据 confidence；`C → A/B` 另列为人工审核最高优先级。每次新判断会记录精确模型 ID；复核还记录主判类别，`reset-relevance` 会一并清空这些来源字段。
 
-`summary.yaml` 的 Phase F 输出格式为 schema v3：`main_results_and_physics` 是带稳定
-`key` 的数组，每项分别填写 `title`、`finding`、`evidence` 和
-`physical_interpretation`；`limitations` 是独立的带 key 数组，每项填写局限、影响和
-`basis`（`explicit`/`inferred`）。`study_type` 和 `basis` 仅用于 JSON 的机器分析，不会
-渲染到人读报告；报告中的每条局限把影响接在同一行，不再嵌套第二层无序列表。动机、方法
-和要点也使用固定字段 key。不要在这些字段中写 Markdown 标题或把多个结果合并成一段话。
-缺失信息写 `未提供`；没有正文依据的局限输出空数组，不要生成“局限：未提供”的占位项。
-如果 `method`、`setup_and_parameters` 和 `analysis_or_model` 全部缺少实质内容，Phase F
-会把该响应标记为失败并等待重试。
+`summary.yaml` 的 Phase F 输出为 schema v4。一句话结论使用 `one_sentence`，速读要点为 `highlights`，可选详解为 `detail_sections`。后两者是 `{title, text}` 条目数组，具体标题由模型按文章决定。详解没有额外信息时可输出空数组。缺少有效结论或有效速读条目会触发总结失败。已有本地自定义 prompt 的部署应按 `configs/prompts/summary.yaml.example` 更新到 v4。公开方法页和 Phase F 使用同一份生效提示词。
 
 ### 邮件收件人
 
@@ -835,7 +829,7 @@ Firefox 查看器读取会继续尝试，并以 `delivery=firefox_pdf_viewer` �
 ### `preview_report.py`
 
 生成不修改数据库的 JSON + Markdown 报告。默认筛选已完成总结的 A/B 论文，并从
-`pipeline.report_adjacent_observation_since` 指定日期起加入 C 类轻量“邻近观察”；预览也会包含已经
+`pipeline.report_adjacent_observation_since` 指定日期起加入 C 类邻近观察；预览也会包含已经
 出现在旧报告中的论文：
 
 ```bash
@@ -894,8 +888,7 @@ Firefox 查看器读取会继续尝试，并以 `delivery=firefox_pdf_viewer` �
 `http://127.0.0.1:8765/reports/papers-20260920/`，用 `--url` 覆盖；截图默认在
 `/tmp/paperscrawler-mobile`，可用 `--output` 修改，`--browser` 可指定已有 Chromium 路径。
 
-报告开头的 C 类清单只列论文标题和原文链接，以避免重复占用篇幅；打开对应论文的正文条目后，
-仍可查看完整的相关性判断、判定依据和原文摘要。
+逐篇先显示一句话结论和速读要点。详解、原文摘要及篇末的相关性判断可单独展开。C 类总结缺失时，在速读位置直接显示原文摘要。整期分类说明位于报告末尾。
 
 报告详情页顶部会显示阅读进度。使用搜索或 A/B/C 分类过滤后，分类标题计数、分类入口和移动端
 目录数量会同步变化；没有匹配论文时会显示可清除筛选的提示。归档页的 A/B/C 数量同时显示类别
@@ -1106,9 +1099,9 @@ PYTHONPATH=src /path/to/paperscrawler-venv/bin/python \
 | `data/raw/` | RSS、页面和错误快照 |
 | `data/session_cached/` | Publisher 浏览器上下文 |
 
-报告资格：必须完成 E3 `fulltext` 且采用有效相关性分类（有最新人工审核时以人工决定为准）。A/B 还要求 F summary success；C 从 `pipeline.report_adjacent_observation_since`（默认 `2026-09-07`）起作为轻量邻近观察入报，不进入 Phase F，只展示终审理由、原文摘要和链接；设为空字符串可关闭 C。自动报告和预览遵循该日期，用户显式选择 DOI 时可直接纳入 C。自动报告还要求尚未设置 `report_date`。
+报告资格：必须完成 E3 `fulltext` 且采用有效相关性分类（有最新人工审核时以人工决定为准）。A/B 还要求 F summary success；C 从 `pipeline.report_adjacent_observation_since`（默认 `2026-09-07`）起作为邻近观察入报。尚未入报的 C 可以进入 Phase F，优先级低于 A/B。总结缺失时展示原文摘要和原文链接。设为空字符串可关闭正常队列中的 C。自动报告和预览遵循该日期，用户显式选择 DOI 时可直接纳入 C。自动报告还要求尚未设置 `report_date`。
 
-报告头部将 B 标为“扩展推荐”、C 标为“邻近观察”，并说明纳入 C 是为了缓解严格 A/B 口径造成的条目过少，以及为 prompt 设计边界和表达局限可能导致的遗漏提供人工复核窗口。C 不代表正式推荐。
+报告速览按 A/B/C 分组，列出已经生成的一句话结论。逐篇相关性判断和整期分类说明均位于末尾。
 
 报告展示遵循“没有内容就不显示”：字段完整值为 `未提供`、`暂无`、`无` 或空字符串时，Markdown、
 HTML 和 Cloudflare Pages 都会隐藏该字段；某个总结章节没有任何有效字段时，章节标题也会隐藏。公开
@@ -1118,8 +1111,7 @@ JSON sidecar 会直接省略这些字段和空容器。类似“部分参数未�
 摘要清洗：RSS、CrossRef 和 Publisher 摘要进入数据库前会统一解码 HTML/XML 实体、移除
 控制字符并压缩空白；数据库初始化会幂等修复已有标题/摘要，报告快照生成时还会清洗一次历史数据。因此 IOP 摘要中的
 `&#xD;` 不应出现在新报告中。公开 JSON 的报告封装 `schemaVersion` 为 2，论文分析的
-`summarySchemaVersion` 为 3；`content.papers[].summary` 是可供程序直接消费的唯一规范总结，
-`sections` 仅保留为兼容旧消费者的同结构分节映射。
+`summarySchemaVersion` 为 4。逐篇结构以 `content.papers[].summary.schema_version` 为准，旧总结仍可读取。旧版总结保留 `sections` 兼容投影。
 
 ## 测试与故障排查
 
@@ -1165,13 +1157,11 @@ Phase B/C 会用统一清洗链路覆盖有效摘要；仅重新生成报告时�
 
 ### 总结报告层级重复
 
-新运行的 Phase F 会先将响应规范化为 schema v3，报告只渲染固定字段、结果列表和局限列表。旧的
-`llm_summary_result` 即使仍是 Markdown 字符串，也会在读取时转换；如需将历史论文重新
-落库为 v2，可使用 `reset-summary` 后重跑 `--phases F`（会重新调用 LLM）。
+新版总结按模型提供的速读和详解标题渲染。旧版 `llm_summary_result` 仍可按历史字段读取，历史报告继续使用原有结果。
 
 ### 总结内容过少或公式乱码
 
-Phase F 会把只有一句话、没有具体结果的 JSON 响应标记为 failed；下次运行会自动重试。
+Phase F 会把缺少有效一句话结论或有效速读要点的 v4 响应标记为 failed。尚符合总结队列条件的论文可按 DOI 重置并重试。
 历史 success 结果先运行 `fix_summary_formulas.py --dry-run` 查看候选，再去掉
 `--dry-run` 执行修复。若内容本身不完整（例如除一句话外全部为 `未提供`），使用
 `reset-summary --dois DOI` 后运行 `tools/run_pipeline.py --phases F`，不要只依赖公式修复。

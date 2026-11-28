@@ -2,7 +2,7 @@
 import Layout from '../../layouts/Layout.astro';
 import ReportContent from '../../components/ReportContent.astro';
 import ReportToc from '../../components/ReportToc.astro';
-import { contentItems, formatDate, getReports, reportDisplayTitle, type PublicReport } from '../../lib/reports';
+import { contentItems, contentText, contentTextList, formatDate, getReports, recordValue, reportDisplayTitle, type PublicReport } from '../../lib/reports';
 
 export function getStaticPaths() {
 	return getReports().map((report) => ({ params: { id: report.id }, props: { report } }));
@@ -10,6 +10,10 @@ export function getStaticPaths() {
 
 const report = (Astro.props as { report: PublicReport }).report;
 const papers = contentItems(report.content, 'papers');
+const header = recordValue(report.content.header);
+const relevanceLegend = contentItems(header, 'relevanceLegend');
+const sortNote = contentText(header, 'sortNote');
+const disclaimers = contentTextList(header, 'disclaimers');
 const paperCount = papers.length;
 const categoryLabels: Record<string, string> = { A: '核心推荐', B: '扩展推荐', C: '邻近观察' };
 const categoryCounts = ['A', 'B', 'C'].map((category) => ({
@@ -47,6 +51,14 @@ const categoryCounts = ['A', 'B', 'C'].map((category) => ({
 				<p class="filter-empty" data-filter-empty hidden>没有匹配的论文，可清除筛选后重试。</p>
 			</form>
 			<ReportContent report={report} />
+			{(relevanceLegend.length > 0 || sortNote || disclaimers.length > 0) && <details class="report-notes">
+				<summary>相关性分类与报告说明</summary>
+				{sortNote && <p>{sortNote}</p>}
+				{relevanceLegend.length > 0 && <ul>
+					{relevanceLegend.map((entry) => <li><strong>{contentText(entry, 'code')} · {contentText(entry, 'name')}</strong> {contentText(entry, 'description')}</li>)}
+				</ul>}
+				{disclaimers.length > 0 && <ul>{disclaimers.map((note) => <li>{note}</li>)}</ul>}
+			</details>}
 		</div>
 	</div>
 	<nav class="mobile-reader-nav" aria-label="移动端阅读导航"><button type="button" data-mobile-index>论文目录</button><button type="button" data-back-to-top>返回顶部</button></nav>
@@ -94,7 +106,7 @@ const categoryCounts = ['A', 'B', 'C'].map((category) => ({
 			const currentIndex = current ? visiblePapers.indexOf(current) : -1;
 			const next = currentIndex >= 0 ? visiblePapers[currentIndex + 1] : undefined;
 			button.closest('details')?.removeAttribute('open');
-			if (next) { next.querySelector('details')?.setAttribute('open', ''); next.scrollIntoView({ behavior: 'smooth' }); }
+			if (next) next.scrollIntoView({ behavior: 'smooth' });
 		});
 	}
 
@@ -145,6 +157,7 @@ const categoryCounts = ['A', 'B', 'C'].map((category) => ({
 </script>
 
 <style>
+	.report-notes { border-top: 1px solid var(--line); margin-block: 2rem; padding-top: .85rem; }
 	.paper-filter { background: color-mix(in srgb, var(--surface) 82%, transparent); border: 1px solid var(--line); border-radius: .55rem; margin-top: 1rem; padding: .85rem 1rem; }
 	.paper-filter > label { display: block; font-size: .82rem; font-weight: 750; margin-bottom: .35rem; }
 	.paper-filter > div { display: grid; gap: .5rem; grid-template-columns: minmax(12rem, 1fr) auto auto; }

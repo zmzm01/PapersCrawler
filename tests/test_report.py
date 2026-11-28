@@ -188,7 +188,7 @@ def test_generate_markdown_multiple_papers():
 
 
 def test_markdown_header_blocks_and_title_are_separated():
-    """头部引用块、决策条目与一级标题必须保留 Markdown 空行。"""
+    """速览、标题和篇末辅助区均有独立的 Markdown 段落。"""
     papers = [
         _sample_paper(title="Core paper", relevance_category="A"),
         _sample_paper(title="Watch paper", relevance_category="B",
@@ -199,8 +199,8 @@ def test_markdown_header_blocks_and_title_are_separated():
 
     assert "\n\n> **相关性等级说明**" in md
     assert "a>" not in md
-    assert "\n> **扩展推荐（B，全部保留）**" in md
-    assert "\n\n# 文献报告\n" in md
+    assert "\n\n**扩展推荐（B，1 篇）**\n\n" in md
+    assert md.startswith("# 文献报告\n\n**本期速览**")
 
 
 def test_generate_markdown_empty_fields():
@@ -310,7 +310,7 @@ def test_report_abstract_fallback_omits_empty_technical_sections():
         [paper], format="markdown", scope_definition=_SCOPE_DEF_FOR_LABELS,
     )
     assert "仅标题和摘要（正文不可用）" in md
-    assert "无正文，无法生成详细总结" in md
+    assert "**原文摘要**:" in md
     assert "### 研究动机与目标" not in md
     assert "### 主要结果与物理内涵" not in md
 
@@ -320,12 +320,12 @@ def test_decision_summary_does_not_add_paper_heading():
     md = generate_report(
         [_sample_paper(relevance_category="A")], format="markdown",
     )
-    assert "**本期决策摘要**" in md
-    assert "## 本期决策摘要" not in md
+    assert "**本期速览**" in md
+    assert "## 本期速览" not in md
 
 
-def test_adjacent_observation_header_keeps_c_list_compact():
-    """C 类头部清单只列标题和原文链接，判断理由保留在逐篇详情。"""
+def test_adjacent_observation_overview_includes_available_summary():
+    """C 类速览展示一句话结论，篇末保留判断理由。"""
     reason = "该论文属于邻近领域，但与核心方向距离较远。"
     paper = _sample_paper(
         title="Adjacent observation",
@@ -338,13 +338,15 @@ def test_adjacent_observation_header_keeps_c_list_compact():
     markdown_header = markdown.split("## Adjacent observation", 1)[0]
     assert reason not in markdown_header
     assert markdown.count(reason) == 1
-    assert "**Adjacent observation** [原文]" in markdown_header
+    assert "**Adjacent observation** · " in markdown_header
+    assert paper["one_sentence"] in markdown_header
 
     html = generate_report([paper], format="html", full_html=False)
     html_header = html.split("<h2>Adjacent observation</h2>", 1)[0]
     assert reason not in html_header
     assert html.count(reason) == 1
-    assert "<strong>Adjacent observation</strong> <a" in html_header
+    assert "<strong>Adjacent observation</strong> · " in html_header
+    assert paper["one_sentence"] in html_header
 
 
 def test_report_no_publisher_no_pdf_in_metadata():
@@ -358,60 +360,61 @@ def test_report_no_publisher_no_pdf_in_metadata():
 
 
 def test_report_metadata_new_order():
-    """新元信息顺序：期刊 → 作者 → 日期 → DOI → 页面 → 相关性等级 → 判断理由 → 原文摘要 → 一句话。"""
-    md = generate_report([_sample_paper(relevance_category="A",
-                                         relevance_reason="直接相关")],
-                         format="markdown", toc=False)
-    # 抽取 title 行之后到「原文摘要」之前的元信息行
-    lines = md.split("\n")
-    meta_lines = []
-    for line in lines:
-        if line.startswith("## "):
-            continue
-        if line.startswith("**") or line.startswith("**"):
-            meta_lines.append(line)
-        if line.startswith("**原文摘要**"):
-            break
-    # 各字段在元信息中的索引应符合新顺序
-    def idx_of(label):
-        for i, l in enumerate(meta_lines):
-            if l.startswith(f"**{label}**:"):
-                return i
-        return -1
-
-    journal_i = idx_of("期刊")
-    author_i = idx_of("作者")
-    date_i = idx_of("日期")
-    doi_i = idx_of("DOI")
-    page_i = idx_of("页面")
-    cat_i = idx_of("相关性等级")
-    reason_i = idx_of("判断理由")
-    assert journal_i == 0, f"期刊 应在第一位，实际 idx={journal_i}"
-    assert -1 < author_i < date_i < doi_i < page_i < cat_i < reason_i, \
-        f"顺序错误: 期刊={journal_i} 作者={author_i} 日期={date_i} " \
-        f"DOI={doi_i} 页面={page_i} 相关性等级={cat_i} 判断理由={reason_i}"
+    """Bibliographic metadata precedes the summary; relevance follows it."""
+    paper = _sample_paper(relevance_category="A", relevance_reason="直接相关")
+    report = generate_report([paper], format="markdown").split(
+        f'## {paper["title"]}', 1,
+    )[1]
+    markers = ["期刊", "作者", "日期", "DOI", "页面", "一句话"]
+    positions = [report.index(f"**{label}**:") for label in markers]
+    positions += [report.index("详细解读"), report.index("原文摘要")]
+    positions += [report.index("**相关性等级**:"), report.index("**判断理由**:")]
+    assert positions == sorted(positions)
 
 
 def test_report_html_metadata_new_order():
-    """HTML 报告元信息顺序与 Markdown 一致。"""
-    html = generate_report([_sample_paper(relevance_category="A",
-                                            relevance_reason="直接相关")],
-                           format="html", full_html=False)
-    # 在 <h2> 标题之后找 <p>...</p> 元信息块
-    p_start = html.find("<h2>")
-    p_end = html.find("</p>", p_start)
-    p_block = html[p_start:p_end]
-    journal_i = p_block.find("<strong>期刊:</strong>")
-    author_i = p_block.find("<strong>作者:</strong>")
-    date_i = p_block.find("<strong>日期:</strong>")
-    doi_i = p_block.find("<strong>DOI:</strong>")
-    page_i = p_block.find("<strong>页面:</strong>")
-    cat_i = p_block.find("<strong>相关性等级:</strong>")
-    reason_i = p_block.find("<strong>判断理由:</strong>")
-    assert journal_i >= 0
-    assert journal_i < author_i < date_i < doi_i < page_i < cat_i < reason_i, \
-        f"HTML 顺序错误: 期刊={journal_i} 作者={author_i} 日期={date_i} " \
-        f"DOI={doi_i} 页面={page_i} 相关性等级={cat_i} 判断理由={reason_i}"
+    """The standalone HTML uses the same sequence and closed relevance details."""
+    paper = _sample_paper(relevance_category="A", relevance_reason="直接相关")
+    report = generate_report([paper], format="html", full_html=False).split(
+        f'<h2>{paper["title"]}</h2>', 1,
+    )[1]
+    markers = ["期刊", "作者", "日期", "DOI", "页面", "一句话"]
+    positions = [report.index(f"<strong>{label}:</strong>") for label in markers]
+    positions += [report.index("详细解读"), report.index("原文摘要")]
+    positions += [report.index('class="paper-relevance"'), report.index("判断理由")]
+    assert positions == sorted(positions)
+    assert '<details class="paper-relevance">' in report
+
+
+def test_adaptive_report_renders_highlights_details_and_fallback_in_order():
+    """New C summaries, failed C fallback and legacy content can share a report."""
+    papers = [
+        _sample_paper(title="旧版 A", relevance_category="A"),
+        _sample_paper(title="新版 C", relevance_category="C", doi="10.12/new",
+                      relevance_reason="辅助判断", summary={
+                          "schema_version": 4,
+                          "one_sentence": "新增核心发现",
+                          "highlights": [{"title": "测量证据", "text": r"对照为 \(x^2\)"}],
+                          "detail_sections": [{"title": "误差来源", "text": "统计模型"}],
+                      }),
+        _sample_paper(title="摘要 C", relevance_category="C", doi="10.12/abstract",
+                      has_full_summary=False, abstract="Publisher abstract",
+                      one_sentence="过期总结"),
+        _sample_paper(title="空摘要 C", relevance_category="C", doi="10.12/empty",
+                      has_full_summary=False, abstract=""),
+    ]
+    for output_format in ("markdown", "html"):
+        report = generate_report(papers, format=output_format)
+        paper_start = "## 新版 C" if output_format == "markdown" else "<h2>新版 C</h2>"
+        article = report.split(paper_start, 1)[1]
+        markers = ["新增核心发现", "测量证据", "详细解读", "误差来源", "辅助判断"]
+        assert [article.index(marker) for marker in markers] == sorted(
+            article.index(marker) for marker in markers
+        )
+        assert r"\(x^2\)" in article
+        assert "Publisher abstract" in report and "暂无可用摘要" in report
+        assert "过期总结" not in report
+        assert "研究动机与目标" in report
 
 
 def test_report_hides_internal_summary_metadata_and_flattens_limitations():
@@ -753,39 +756,29 @@ def test_relevance_legend_html_contains_all_levels():
 
 # ---- 报告排序说明（2026-07-25 起，最顶端）----
 
-def test_report_sort_note_appears_at_top_markdown():
-    """Markdown 报告最顶端应有「报告排序」说明，位于相关性等级图例之前。"""
+def test_report_sort_note_follows_papers_in_markdown():
+    """篇末的排序说明位于分类图例之前。"""
     md = generate_report([_sample_paper()], format="markdown", toc=False)
     sort_idx = md.find("> **报告排序**")
     legend_idx = md.find("> **相关性等级说明**")
     disclaimers_idx = md.find("> **其他说明**")
     paper_idx = md.find("## ")
-    assert sort_idx == 0, f"排序说明应在第 0 字符，实际 idx={sort_idx}"
-    assert 0 <= sort_idx < legend_idx < disclaimers_idx < paper_idx, \
+    assert 0 <= paper_idx < sort_idx < legend_idx < disclaimers_idx, \
         f"顺序错乱: 排序={sort_idx} 图例={legend_idx} 说明={disclaimers_idx} 首篇={paper_idx}"
 
 
 def test_report_disclaimers_explain_adjacent_observation_policy():
-    """报告头部说明 C 类收录的数量和 prompt 局限补偿目的。"""
-    md = generate_report([_sample_paper()], format="markdown", toc=False)
-    assert "C 类作为“邻近观察”" in md
-    assert "条目过少" in md
-    assert "prompt 设计边界与表达局限" in md
-    assert "筛选 prompt 调整" in md, "缺少 prompt 调整说明"
-    assert "RSS 历史回溯" in md, "缺少 RSS 回溯说明"
-    assert "仅以摘要" in md, "缺少摘要局限性说明"
-    # HTML 端
-    html = generate_report([_sample_paper()], format="html", full_html=True)
-    assert "C 类作为“邻近观察”" in html
-    assert "条目过少" in html
-    assert "prompt 设计边界与表达局限" in html
-    assert "筛选 prompt 调整" in html
-    assert "RSS 历史回溯" in html
-    assert "仅以摘要" in html
+    """The supplementary notes describe adjacent observations and fallback."""
+    for output_format in ("markdown", "html"):
+        report = generate_report([_sample_paper()], format=output_format)
+        assert "C 类作为邻近观察" in report
+        assert "全文总结缺失时展示原文摘要" in report
+        assert "筛选 prompt 调整" in report
+        assert "RSS 历史回溯" in report
 
 
-def test_report_sort_note_appears_at_top_html():
-    """HTML 报告最顶端应有「报告排序」blockqute，位于 legend 与首个 <section> 之前。"""
+def test_report_sort_note_follows_papers_in_html():
+    """HTML 报告在篇末折叠显示排序、分类图例和说明。"""
     html = generate_report([_sample_paper()], format="html", full_html=True)
     # 用 blockquote 标签的完整 class 属性匹配，避免与 CSS 规则中的
     # ``blockquote.sort-note { ... }`` 子串混淆。
@@ -793,35 +786,35 @@ def test_report_sort_note_appears_at_top_html():
     legend_idx = html.find('<blockquote class="relevance-legend">')
     disclaimers_idx = html.find('<blockquote class="disclaimers">')
     section_idx = html.find("<section>")
-    assert 0 <= sort_idx < legend_idx < disclaimers_idx < section_idx, \
+    assert 0 <= section_idx < sort_idx < legend_idx < disclaimers_idx, \
         f"HTML 顺序错乱: 排序={sort_idx} 图例={legend_idx} 说明={disclaimers_idx} 首篇={section_idx}"
 
 
-def test_markdown_report_includes_legend_at_top():
-    """Markdown 报告（多篇）开头应是相关性等级图例，置于 # 文献报告 之前。"""
+def test_markdown_report_includes_legend_at_end():
+    """相关性等级图例位于论文之后。"""
     papers = [_sample_paper(title="Paper A"), _sample_paper(title="Paper B", doi="10.1234/b")]
     md = generate_report(papers, format="markdown", toc=True)
     legend_idx = md.find("> **相关性等级说明**")
     title_idx = md.find("# 文献报告")
     paper_idx = md.find("## Paper A")
-    assert 0 <= legend_idx < title_idx < paper_idx, \
-        "legend must precede report title and first paper"
+    assert 0 <= title_idx < paper_idx < legend_idx, \
+        "legend must follow the report title and papers"
 
 
 def test_markdown_single_paper_report_includes_legend():
-    """单篇 Markdown 报告也应包含图例（无 # 文献报告 一级标题时仍存在）。"""
+    """单篇 Markdown 报告也包含图例。"""
     md = generate_report(_sample_paper(title="Solo"), format="markdown", toc=False)
     assert "> **相关性等级说明**" in md
     assert "直接研究课题组核心方向" in md
 
 
-def test_html_report_includes_legend_at_top():
-    """HTML 报告开头应是相关性等级图例 blockquote，置于第一个 <section> 之前。"""
+def test_html_report_includes_legend_at_end():
+    """HTML 报告在论文之后展示图例。"""
     papers = [_sample_paper(title="Paper A"), _sample_paper(title="Paper B", doi="10.1234/b")]
     html = generate_report(papers, format="html", full_html=True)
     legend_idx = html.find("相关性等级说明")
     section_idx = html.find("<section>")
-    assert 0 <= legend_idx < section_idx, "legend must precede first section"
+    assert 0 <= section_idx < legend_idx, "legend must follow the paper sections"
     # blockquote 标签存在
     assert 'class="relevance-legend"' in html
 

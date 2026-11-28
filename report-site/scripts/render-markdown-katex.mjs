@@ -96,6 +96,10 @@ function renderMarkdown(markdown) {
  * @returns {string} Complete HTML document.
  */
 function staticDocument(content) {
+  const expanded = content.replace(
+    /<details class="(paper-analysis|paper-source-abstract|paper-relevance|report-method-notes)">/g,
+    '<details class="$1" open>',
+  );
   return `<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -107,7 +111,7 @@ h1 { font-size: 20pt; } h2 { font-size: 16pt; border-bottom: 1px solid #e2e8f0; 
 h3 { font-size: 13pt; } pre, code { background: #f1f5f9; } pre { padding: 0.75em; }
 table { border-collapse: collapse; } th, td { border: 1px solid #cbd5e1; padding: 0.35em; }
 .katex-display { overflow: visible; }
-</style></head><body>${content}</body></html>`;
+</style></head><body>${expanded}</body></html>`;
 }
 
 if (process.argv[2] === "--validate") {

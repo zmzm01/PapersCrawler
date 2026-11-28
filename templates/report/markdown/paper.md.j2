@@ -1,67 +1,72 @@
-{# ==========================================================================
-   templates/report/markdown/paper.md.j2
-   --------------------------------------------------------------------------
-   单篇论文的 Markdown 片段宏。Python 端已完成所有文本处理
-   （LaTeX 修复、字面量换行、HTML 转义、结构化字段渲染、强制换行转换等），
-   模板仅负责排版输出。
-
-   可用字段（paper dict，键不存在时用 default 过滤器兜底）：
-     - title, authors (str), date, doi, publisher
-     - relevance_category, relevance_reason
-     - page_url
-     - abstract, one_sentence
-     - motivation_and_goal, key_setup_and_method,
-       main_results_and_physics, take_home_message (均已结构化为列表文本)
-
-   2026-07-25 元数据重排：原顺序 作者/日期/期刊/出版社/相关性等级/判断理由/DOI/相关方向/页面/PDF
-   改为 期刊/作者/日期/DOI/页面/相关性等级/判断理由/原文摘要/一句话。
-   - 删：出版社（与 期刊 信息重叠，保留更具体的期刊名）、相关方向（判定过宽，
-     判断理由 已能说明问题）、PDF（HTML 报告内 Markdown 链接渲染差，
-     邮件中点击率低，保留 页面 + DOI 足够用户回溯）。
-   - 后面 4 个 H3 子节（研究动机/方法/结果/要点）顺序保持不变。
-   ========================================================================== #}
+{# Paper text and formulas are prepared by paper_report_generator. #}
 {% macro paper(p) -%}
 ## {{ p.title|default('无标题') }}
 
-{% if p.journal %}**期刊**: {{ p.journal }}  
-{% endif %}{% if p.authors %}**作者**: {{ p.authors|default('') }}  
-{% endif %}{% if p.date %}**日期**: {{ p.date|default('未知') }}  
-{% endif %}{% if p.doi %}**DOI**: [{{ p.doi }}](https://doi.org/{{ p.doi }})  
-{% endif %}{% if p.page_url %}**页面**: [链接]({{ p.page_url }})  
-{% endif %}{% if p.relevance_category %}**相关性等级**: {{ p.relevance_category }}  
-{% endif %}{% if p.relevance_reason %}**判断理由**: {{ p.relevance_reason }}  
-{% endif %}{% if p.relevance_basis %}**判定依据**: {{ p.relevance_basis }}{{ "  " }}
-{% endif %}{% if p.matched_subdomains_labels %}**相关方向**: {{ p.matched_subdomains_labels|join('、') }}{{ "  " }}
-{% endif %}{% if p.abstract %}
+{% if p.journal %}**期刊**: {{ p.journal }}{{ "  " }}
+{% endif %}{% if p.authors %}**作者**: {{ p.authors }}{{ "  " }}
+{% endif %}{% if p.date %}**日期**: {{ p.date }}{{ "  " }}
+{% endif %}{% if p.doi %}**DOI**: [{{ p.doi }}](https://doi.org/{{ p.doi }}){{ "  " }}
+{% endif %}{% if p.page_url %}**页面**: [链接]({{ p.page_url }}){{ "  " }}
+{% endif %}
+{% if p.one_sentence %}
+**一句话**: {{ p.one_sentence }}
+
+{% endif %}
+{% if p.highlights %}
+{% for item in p.highlights %}
+- **{{ item.title }}**：{{ item.text|replace('\n', '\n  ') }}
+{% endfor %}
+
+{% endif %}
+{% if p.detail_sections or p.motivation_and_goal or p.key_setup_and_method or p.main_results_and_physics or p.limitations or p.take_home_message %}
+<details class="paper-analysis"><summary>详细解读</summary>
+
+{% if p.detail_sections %}
+{% for item in p.detail_sections %}
+### {{ item.title }}
+
+{{ item.text }}
+
+{% endfor %}
+{% else %}
+{% for label, content in [('研究动机与目标', p.motivation_and_goal), ('关键方法与设置', p.key_setup_and_method), ('主要结果与物理内涵', p.main_results_and_physics), ('局限性', p.limitations), ('要点总结', p.take_home_message)] %}
+{% if content %}
+### {{ label }}
+
+{{ content }}
+
+{% endif %}
+{% endfor %}
+{% endif %}
+</details>
+
+{% endif %}
+{% if p.abstract and p.has_full_summary %}
+<details class="paper-source-abstract"><summary>原文摘要</summary>
+
+{{ p.abstract }}
+
+</details>
+
+{% elif p.abstract %}
 **原文摘要**: {{ p.abstract }}
 
-{% endif %}{% if p.has_full_summary %}{% if p.one_sentence %}**一句话**: {{ p.one_sentence|default('') }}
+{% elif not p.has_full_summary %}
+暂无可用摘要。
 
-{% endif %}{% if p.motivation_and_goal %}### 研究动机与目标
-
-{{ p.motivation_and_goal|default('') }}
-
-{% endif %}{% if p.key_setup_and_method %}### 关键方法与设置
-
-{{ p.key_setup_and_method|default('') }}
-
-{% endif %}{% if p.main_results_and_physics %}### 主要结果与物理内涵
-
-{{ p.main_results_and_physics|default('') }}
-
-{% endif %}{% if p.limitations %}### 局限性
-
-{{ p.limitations|default('') }}
-
-{% endif %}{% if p.take_home_message %}### 要点总结
-
-{{ p.take_home_message|default('') }}
 {% endif %}
-{% else %}{% if p.relevance_category == 'C' %}**说明**: 本条为 C 类邻近观察，轻量展示终审理由与原文摘要，不生成详细总结。
-{% else %}**说明**: 无正文，无法生成详细总结。
-{% endif %}
+{% if p.relevance_category or p.relevance_reason or p.relevance_basis or p.matched_subdomains_labels %}
+<details class="paper-relevance"><summary>相关性判断</summary>
+
+{% if p.relevance_category %}**相关性等级**: {{ p.relevance_category }}{{ "  " }}
+{% endif %}{% if p.relevance_reason %}**判断理由**: {{ p.relevance_reason }}{{ "  " }}
+{% endif %}{% if p.relevance_basis %}**判定依据**: {{ p.relevance_basis }}{{ "  " }}
+{% endif %}{% if p.matched_subdomains_labels %}**相关方向**: {{ p.matched_subdomains_labels|join('、') }}{{ "  " }}
 {% endif %}
 
+</details>
+
+{% endif %}
 ---
 
 {%- endmacro %}

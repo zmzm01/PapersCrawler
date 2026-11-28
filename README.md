@@ -15,7 +15,7 @@
 ```text
 RSS / CrossRef → 元数据补全 → 页面爬取 → 标题/摘要初筛
                                               ↓ (A/B/C + low-D)
-明确无关终止 ← 正文相关性终审 ← 限额 PDF 解析 → A/B 总结 + C 邻近观察 → 报告 → 邮件
+明确无关终止 ← 正文相关性终审 ← 限额 PDF 解析 → A/B/C 全文总结 → 报告 → 邮件
 ```
 
 ## 免责声明
@@ -35,11 +35,11 @@ Camoufox 配对的浏览器构建并检查 Cloakbrowser 浏览器更新，详见
 
 ## 特性
 
-- **紧凑的报告开头**：C 类邻近观察只在开头保留标题与原文链接，完整判断依据仍可在逐篇内容中查看
+- **速读优先的周报**：A/B/C 论文先展示核心发现与自适应速读要点，详解和相关性判断可按需查看。
 
 - **9 阶段流水线**（A-RSS/A-CR → B → C → E → E2 → E3 → F → G → H），SQLite 状态驱动，断点续跑
 - **多源元数据**：RSS Feed + CrossRef ISSN 查询，随后用 OpenAlex 按 DOI 补全缺失字段；CrossRef、OpenAlex 和 Publisher 页面均按非空字段合并，避免部分响应擦除已有作者、日期或 PDF 地址
-- **人工校准的两阶段 LLM 四级相关性分类**（A/B/C/D）：标题/摘要初筛后对候选做全文终审；可按类别变化触发独立模型复核，当前重点检查高风险 `C → A/B`，并持久化各阶段模型 ID；有效 A/B 进入完整总结，C 以轻量“邻近观察”进入报告，补充严格口径与 prompt 局限可能遗漏的阅读线索
+- **人工校准的两阶段 LLM 四级相关性分类**（A/B/C/D）：标题/摘要初筛后对候选做全文终审；可按类别变化触发独立模型复核，当前重点检查高风险 `C → A/B`，并持久化各阶段模型 ID；符合收录规则的 A/B/C 进入全文总结，C 作为邻近观察提供跨方向的阅读线索
 - **可审计的研究范围管理**：`keyword_catalog` 独立维护术语、别名和子域映射，不把单个关键词命中误当成相关性结论；附带覆盖审计和人工标注 benchmark 评分工具
 - **可审计的报告方法**：公开站点说明总结系统 Prompt 与论文输入方式；报告渲染会隐藏空字段并规范结构化字段之间的标点
 - **25 个期刊覆盖**：APS(9) / AIP(6) / Nature(4) / Science(2) / Optica(2) / Cambridge(1) / IOP(1)
@@ -52,7 +52,7 @@ Camoufox 配对的浏览器构建并检查 Cloakbrowser 浏览器更新，详见
 - **按日分文件日志**：运行日志按日期保存并自动清理旧文件，配套工具可直接统计 WARNING/ERROR；支持用 `PAPERSCRAWLER_LOG_DIR` 隔离测试日志，避免单文件持续膨胀
 - **IOP PDF 诊断**：只读检查已知 PDF 候选与验证码快照，可用隔离 Camoufox 验证访问并保存 PDF 与响应证据；兼容两套浏览器的原生 PDF 查看器，详见[使用手册](docs/usage.md#iop-pdf-诊断)
 - **结构化报告输出**：先生成版本化 JSON 快照，再渲染 Markdown；缺失项和 `未提供` 等占位字段不会出现在人读报告或公开站点，自动报告可导出到公开站点
-- **统一文本清洗与结构化总结**：解码出版社遗留的 HTML/XML 实体（如 `&#xD;`），修复 LLM JSON 伪转义和公式分隔符，并将 Phase F 总结保存为带稳定 key 和独立局限性字段的 schema v3 JSON；人读报告隐藏内部枚举元数据并采用单层局限条目；公开报告封装为 schema v2
+- **统一文本清洗与结构化总结**：解码出版社遗留的 HTML/XML 实体（如 `&#xD;`），修复 LLM JSON 伪转义和公式分隔符，并将新总结保存为 schema v4 JSON，提供一句话结论、速读要点和可选详解。公开报告封装为 schema v2，兼容历史总结
 - **可验证公式与印刷级 PDF**：FormulaFixer 先为裸公式添加数学模式包裹，再执行可配置的 KaTeX 校验与 LLM 修复；Markdown 可离线预渲染为静态 KaTeX HTML，再由 Prince 生成 PDF（免费版带水印）
 - **多协议 LLM 接入**：按角色支持 Chat Completions、OpenAI Responses 和 Anthropic Messages；可接入 Command Code、OpenCode Zen 等 OpenAI-compatible 网关及其模型，并兼容模型偶发的 Markdown/JSON 格式包装；FormulaFixer 使用独立模型和并发池
 - **公开报告导出**：`tools/export_public_reports.py` 将报告 sidecar 导出为静态站点可消费的 JSON

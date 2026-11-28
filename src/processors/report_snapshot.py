@@ -36,9 +36,10 @@ def build_report_papers(papers) -> list[dict[str, Any]]:
     """
     report_papers = []
     for paper in papers:
+        has_summary = paper["llm_summary_status"] == "success"
         summary = normalize_summary(
-            _load_json_object(paper["llm_summary_result"], {})
-        )
+            _load_json_object(paper["llm_summary_result"], {}),
+        ) if has_summary else {}
         authors = _load_json_object(paper["authors_json"], [])
         if isinstance(authors, list) and authors and isinstance(authors[0], dict):
             authors = [author.get("name", "") for author in authors if author.get("name")]
@@ -84,7 +85,7 @@ def build_report_papers(papers) -> list[dict[str, Any]]:
             "main_results_and_physics": summary.get("main_results_and_physics", ""),
             "limitations": summary.get("limitations", []),
             "take_home_message": summary.get("take_home_message", ""),
-            "has_full_summary": paper["llm_summary_status"] == "success",
+            "has_full_summary": has_summary,
         })
     return report_papers
 

@@ -9,7 +9,7 @@ from typing import Any
 
 from common import clean_extracted_text
 from processors.report_presentation import build_report_presentation
-from processors.summary_schema import SUMMARY_SCHEMA_VERSION, normalize_summary
+from processors.summary_schema import SUMMARY_SCHEMA_VERSION, summary_for_report
 
 PUBLIC_REPORT_SCHEMA_VERSION = 2
 _REPORT_PLACEHOLDERS = {"", "未提供", "暂无", "无"}
@@ -97,15 +97,9 @@ def build_public_report(
     labels = presentation.get("subfieldLabels", {})
     items = []
     for index, paper in enumerate(ordered, start=1):
-        normalized_summary = normalize_summary(paper.get("summary", {
-            "one_sentence": paper.get("one_sentence"),
-            "motivation_and_goal": paper.get("motivation_and_goal"),
-            "key_setup_and_method": paper.get("key_setup_and_method"),
-            "main_results_and_physics": paper.get("main_results_and_physics"),
-            "limitations": paper.get("limitations"),
-            "take_home_message": paper.get("take_home_message"),
-        }))
-        summary = _strip_placeholder_fields(normalized_summary)
+        summary = _strip_placeholder_fields(summary_for_report(paper))
+        if summary.get("schema_version") == SUMMARY_SCHEMA_VERSION:
+            summary.setdefault("detail_sections", [])
         sections = {
             "motivation": summary.get("motivation_and_goal"),
             "method": summary.get("key_setup_and_method"),

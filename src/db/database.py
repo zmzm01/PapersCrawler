@@ -2596,9 +2596,8 @@ class DatabaseClient:
         """
         Phase F 专用: 存储 LLM 生成的论文结构化总结。
 
-        summary_json 是一个合法的 JSON 字符串，包含:
-          one_sentence, motivation_and_goal, key_setup_and_method,
-          main_results_and_physics, take_home_message
+        Phase F 校验总结 JSON。当前使用 one_sentence、highlights 和
+        detail_sections；历史版本按各自 schema 读取。
 
         Raises:
             DataBaseDOINotExists: DOI 在数据库中不存在
@@ -2651,18 +2650,20 @@ class DatabaseClient:
         )
         self.conn.commit()
 
-    def get_pending_summary_papers(self, limit=0):
-        """Return only full-text A/B papers eligible for Phase F.
+    def get_pending_summary_papers(self, limit=0, adjacent_since=""):
+        """Return eligible A/B and unreported C papers for Phase F.
 
         Parameters
         ----------
         limit : int, optional
             Maximum number of papers. ``0`` means no limit.
+        adjacent_since : str, optional
+            Inclusive discovery date for C papers. An empty value disables C.
 
         Returns
         -------
         list[sqlite3.Row]
-            Pending summary records ordered from oldest to newest.
+            Pending A/B first, then C, oldest first in each group.
         """
         query = f"""
         {LATEST_RELEVANCE_REVIEW_CTE}
@@ -2677,14 +2678,20 @@ class DatabaseClient:
           ON latest_relevance_review.doi = p.doi
         WHERE p.llm_summary_status = 'pending'
           AND p.llm_relevance_status = 'success'
-          AND {EFFECTIVE_RELEVANCE_CATEGORY_SQL} IN ('A', 'B')
+          AND ({EFFECTIVE_RELEVANCE_CATEGORY_SQL} IN ('A', 'B')
+               OR (? <> '' AND {EFFECTIVE_RELEVANCE_CATEGORY_SQL} = 'C'
+                   AND p.report_date IS NULL
+                   AND replace(substr(p.created_date, 1, 10), '-', '') >= ?))
           AND p.llm_relevance_basis = 'fulltext'
-        ORDER BY p.created_date
+        ORDER BY CASE WHEN {EFFECTIVE_RELEVANCE_CATEGORY_SQL} = 'C'
+                      THEN 1 ELSE 0 END,
+                 replace(substr(p.created_date, 1, 10), '-', ''), p.doi
         """
-        parameters = ()
+        adjacent_date_key = adjacent_since.replace("-", "")[:8]
+        parameters = (adjacent_date_key, adjacent_date_key)
         if limit:
             query += " LIMIT ?"
-            parameters = (limit,)
+            parameters += (limit,)
         return self.conn.execute(query, parameters).fetchall()
 
     # ==================================================================
@@ -2786,7 +2793,7 @@ class DatabaseClient:
 
     def get_papers_for_report(self, adjacent_since=""):
         """
-        获取待汇入报告的新论文：A/B 使用完整总结，C 作为轻量邻近观察。
+        获取待汇入报告的新论文：A/B 要求总结成功，C 可先展示原文摘要。
 
         Parameters
         ----------

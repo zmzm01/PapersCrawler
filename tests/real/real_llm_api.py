@@ -82,10 +82,7 @@ def run_summary():
     result_str = summarizer.call_deepseek_api(article_text, CFG.SUMMARIES_PROMPT)
     parsed = json.loads(result_str)
 
-    expected_fields = [
-        "one_sentence", "motivation_and_goal", "key_setup_and_method",
-        "main_results_and_physics", "take_home_message",
-    ]
+    expected_fields = ["schema_version", "one_sentence", "highlights", "detail_sections"]
     for field in expected_fields:
         assert field in parsed, f"Response missing '{field}' field"
 

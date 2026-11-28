@@ -5,7 +5,8 @@ from __future__ import annotations
 import re
 from typing import Any, Callable
 
-SUMMARY_SCHEMA_VERSION = 3
+SUMMARY_SCHEMA_VERSION = 4
+LEGACY_SUMMARY_SCHEMA_VERSION = 3
 
 _SECTION_DEFAULTS = {
     "motivation_and_goal": {
@@ -270,6 +271,19 @@ def _normalize_limitations(source: dict[str, Any]) -> list[dict[str, str]]:
     return normalized_items
 
 
+def _normalize_reading_sections(value: Any) -> list[dict[str, str]]:
+    """Keep titled sections with readable text in their original order."""
+    if not isinstance(value, list):
+        return []
+    return [
+        {"title": " ".join(_text(item["title"]).split()), "text": _text(item["text"])}
+        for item in value
+        if isinstance(item, dict)
+        and _has_meaningful_text(item.get("title"))
+        and _has_meaningful_text(item.get("text"))
+    ]
+
+
 def normalize_summary(summary: Any) -> dict[str, Any]:
     """Return a versioned, predictable summary structure.
 
@@ -288,8 +302,19 @@ def normalize_summary(summary: Any) -> dict[str, Any]:
         Canonical summary with ``schema_version`` and keyed sections.
     """
     source = summary if isinstance(summary, dict) else {}
+    if source.get("schema_version") == SUMMARY_SCHEMA_VERSION:
+        one_sentence = source.get("one_sentence")
+        return {
+            "schema_version": SUMMARY_SCHEMA_VERSION,
+            "one_sentence": (
+                " ".join(_text(one_sentence).split())
+                if isinstance(one_sentence, str) else ""
+            ),
+            "highlights": _normalize_reading_sections(source.get("highlights")),
+            "detail_sections": _normalize_reading_sections(source.get("detail_sections")),
+        }
     return {
-        "schema_version": SUMMARY_SCHEMA_VERSION,
+        "schema_version": LEGACY_SUMMARY_SCHEMA_VERSION,
         "one_sentence": _text(source.get("one_sentence")),
         "motivation_and_goal": _normalize_fixed_section(
             source.get("motivation_and_goal"), "motivation_and_goal",
@@ -305,6 +330,24 @@ def normalize_summary(summary: Any) -> dict[str, Any]:
             source.get("take_home_message"), "take_home_message",
         ),
     }
+
+
+def summary_for_report(paper: dict[str, Any]) -> dict[str, Any]:
+    """Read a paper's canonical or legacy summary when it is available.
+
+    Parameters
+    ----------
+    paper : dict
+        Report paper with a nested summary or older top-level fields.
+
+    Returns
+    -------
+    dict
+        Normalized summary, or an empty dict for an unsuccessful summary.
+    """
+    if paper.get("has_full_summary") is False:
+        return {}
+    return normalize_summary(paper.get("summary", paper))
 
 
 def _has_meaningful_text(value: Any) -> bool:
@@ -340,6 +383,11 @@ def summary_quality_issues(summary: Any) -> list[str]:
     issues = []
     if not _has_meaningful_text(normalized["one_sentence"]):
         issues.append("one_sentence is empty")
+
+    if normalized["schema_version"] == SUMMARY_SCHEMA_VERSION:
+        if not normalized["highlights"]:
+            issues.append("highlights has no substantive titled item")
+        return issues
 
     result_items = normalized["main_results_and_physics"]
     meaningful_results = [

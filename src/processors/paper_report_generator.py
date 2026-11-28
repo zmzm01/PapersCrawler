@@ -44,7 +44,9 @@ from jinja2 import Environment, FileSystemLoader
 
 from config import REPORT_TEMPLATE_DIR
 from processors.report_presentation import build_report_presentation
-from processors.summary_schema import normalize_summary, summary_section_labels
+from processors.summary_schema import (
+    normalize_summary, summary_for_report, summary_section_labels,
+)
 
 
 # 多领域报告分组（当前未使用，保留供后续扩展）
@@ -566,6 +568,37 @@ def _structured_section_html(value, section_name: str) -> str:
     return f"<ul>{items}</ul>" if items else ""
 
 
+def _summary_payload(paper, render_text, render_section, render_detail_text=None):
+    """Format the available summary for a report template."""
+    summary = summary_for_report(paper)
+    one_sentence = summary.get("one_sentence", "")
+    render_detail_text = render_detail_text or render_text
+    content = {
+        "one_sentence": (
+            render_text(one_sentence)
+            if _has_displayable_summary_text(one_sentence) else ""
+        ),
+        **{
+            section: render_section(summary[section], section)
+            for section in (
+                "motivation_and_goal", "key_setup_and_method",
+                "main_results_and_physics", "limitations", "take_home_message",
+            )
+            if section in summary
+        },
+        "highlights": [
+            {"title": render_text(item["title"]), "text": render_text(item["text"])}
+            for item in summary.get("highlights", [])
+        ],
+        "detail_sections": [
+            {"title": render_text(item["title"]), "text": render_detail_text(item["text"])}
+            for item in summary.get("detail_sections", [])
+        ],
+    }
+    content["has_full_summary"] = any(content.values())
+    return content
+
+
 def _make_paper_payload_md(paper: Dict, scope_definition: Optional[Dict] = None,
                            heading_base: int = 4) -> Dict:
     """为 Markdown 模板准备干净的论文字典。
@@ -625,22 +658,10 @@ def _make_paper_payload_md(paper: Dict, scope_definition: Optional[Dict] = None,
         'page_url': paper.get('page_url', ''),
         'pdf_url': paper.get('pdf_url', ''),
         'abstract': _process_text_for_markdown(paper.get('abstract', '')),
-        'one_sentence': (
-            _process_text_for_markdown(paper.get('one_sentence', ''))
-            if _has_displayable_summary_text(paper.get('one_sentence', ''))
-            else ""
+        **_summary_payload(
+            paper, _process_text_for_markdown, _structured_section_markdown,
+            lambda text: _process_results_markdown(text, heading_base),
         ),
-        'motivation_and_goal': _structured_section_markdown(
-            paper.get('motivation_and_goal', ''), 'motivation_and_goal'),
-        'key_setup_and_method': _structured_section_markdown(
-            paper.get('key_setup_and_method', ''), 'key_setup_and_method'),
-        'main_results_and_physics': _structured_section_markdown(
-            paper.get('main_results_and_physics', ''), 'main_results_and_physics'),
-        'limitations': _structured_section_markdown(
-            paper.get('limitations', ''), 'limitations'),
-        'take_home_message': _structured_section_markdown(
-            paper.get('take_home_message', ''), 'take_home_message'),
-        'has_full_summary': paper.get('has_full_summary', True),
     }
 
 
@@ -687,26 +708,15 @@ def _make_paper_payload_html(paper: Dict, scope_definition: Optional[Dict] = Non
             'abstract_fallback': '仅标题和摘要（正文不可用）',
             'abstract_clear_reject': '标题和摘要',
         }.get(paper.get('relevance_basis', ''), paper.get('relevance_basis', ''))),
-        'matched_subdomains_labels': matched_subdomains_labels,
+        'matched_subdomains_labels': [
+            _html_escape(label) for label in matched_subdomains_labels
+        ],
         'page_url': _safe_url(paper.get('page_url', '')),
         'pdf_url': _safe_url(paper.get('pdf_url', '')),
         'abstract': _process_text_for_html(paper.get('abstract', '')),
-        'one_sentence': (
-            _process_text_for_html(paper.get('one_sentence', ''))
-            if _has_displayable_summary_text(paper.get('one_sentence', ''))
-            else ""
+        **_summary_payload(
+            paper, _process_text_for_html, _structured_section_html,
         ),
-        'motivation_and_goal': _structured_section_html(
-            paper.get('motivation_and_goal', ''), 'motivation_and_goal'),
-        'key_setup_and_method': _structured_section_html(
-            paper.get('key_setup_and_method', ''), 'key_setup_and_method'),
-        'main_results_and_physics': _structured_section_html(
-            paper.get('main_results_and_physics', ''), 'main_results_and_physics'),
-        'limitations': _structured_section_html(
-            paper.get('limitations', ''), 'limitations'),
-        'take_home_message': _structured_section_html(
-            paper.get('take_home_message', ''), 'take_home_message'),
-        'has_full_summary': paper.get('has_full_summary', True),
     }
 
 

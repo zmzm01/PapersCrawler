@@ -1,6 +1,6 @@
 ---
 import { contentItems, contentText, contentTextList, recordValue, type PublicReport } from '../lib/reports';
-import { renderReportInline, renderReportMarkdown } from '../lib/markdown';
+import { renderReportMarkdown } from '../lib/markdown';
 
 interface Props { report: PublicReport; }
 const { report } = Astro.props;
@@ -93,6 +93,20 @@ function paperSectionText(paper: Record<string, unknown>, key: string): string |
 	return undefined;
 }
 
+function readingSections(summary: Record<string, unknown>, key: string) {
+	return contentItems(summary, key).flatMap((item) => {
+		const title = contentText(item, 'title');
+		const text = contentText(item, 'text');
+		return title && text ? [{ title, text }] : [];
+	});
+}
+
+const relevanceBasisLabels: Record<string, string> = {
+	fulltext: '正文终审',
+	abstract_fallback: '仅标题和摘要（正文不可用）',
+	abstract_clear_reject: '标题和摘要',
+};
+
 function categoryClass(category: string | undefined): string {
 	return category ? `grade-${category}` : 'grade-unknown';
 }
@@ -129,11 +143,26 @@ function secureExternalUrl(value: string | undefined): string | undefined {
 			const authors = contentTextList(paper, 'authors');
 			const subfields = contentTextList(paper, 'subfields');
 			const subfieldLabels = contentTextList(paper, 'subfieldLabels');
-			const motivation = paperSectionText(paper, 'motivation');
-			const method = paperSectionText(paper, 'method');
-			const results = paperSectionText(paper, 'results');
-			const limitations = paperSectionText(paper, 'limitations');
-			const takeaway = paperSectionText(paper, 'takeaway');
+			const summary = recordValue(paper.summary);
+			const conclusion = contentText(paper, 'oneSentence') ?? contentText(summary, 'one_sentence');
+			const highlights = readingSections(summary, 'highlights');
+			const details = summary.schema_version === 4
+				? readingSections(summary, 'detail_sections')
+				: [
+					['motivation', '研究动机与目标'],
+					['method', '关键方法与设置'],
+					['results', '主要结果与物理内涵'],
+					['limitations', '局限与适用边界'],
+					['takeaway', '要点总结'],
+				].flatMap(([key, title]) => {
+					const text = paperSectionText(paper, key);
+					return text ? [{ title, text }] : [];
+				});
+			const hasSummary = Boolean(conclusion || highlights.length || details.length);
+			const abstract = contentText(paper, 'abstract');
+			const relevanceReason = contentText(paper, 'relevanceReason');
+			const relevanceBasis = contentText(paper, 'relevanceBasis');
+			const topics = subfieldLabels.length ? subfieldLabels : subfields;
 			const doi = contentText(paper, 'doi');
 			const doiUrl = doi ? `https://doi.org/${doi}` : undefined;
 			const searchText = [title, ...authors, contentText(paper, 'journal'), doi, ...subfields, ...subfieldLabels].filter(Boolean).join(' ').toLocaleLowerCase('zh-CN');
@@ -145,30 +174,46 @@ function secureExternalUrl(value: string | undefined): string | undefined {
 						{pageUrl ? <a href={pageUrl} rel="noreferrer" target="_blank">{title}<span class="external" aria-hidden="true">↗</span></a> : title}
 					</h3>
 					{authors.length > 0 && <p class="authors">{authors.join(' · ')}</p>}
-					{contentText(paper, 'oneSentence') && <p class="paper-summary" set:html={renderReportInline(contentText(paper, 'oneSentence')!)} />}
+					{conclusion && <div class="paper-summary" set:html={renderReportMarkdown(conclusion)} />}
+					{highlights.length > 0 && <ul class="paper-highlights">
+						{highlights.map(({ title: label, text }) => <li><strong>{label}</strong><div set:html={renderReportMarkdown(text)} /></li>)}
+					</ul>}
+					{!hasSummary && (abstract
+						? <div class="paper-summary"><strong>原文摘要</strong><div set:html={renderReportMarkdown(abstract)} /></div>
+						: <p class="paper-summary">暂无可用摘要。</p>)}
 					{doi && <div class="paper-meta"><a href={doiUrl} rel="noreferrer" target="_blank">DOI {doi}</a></div>}
-					{(subfieldLabels.length > 0 || subfields.length > 0) && <div class="chips">{(subfieldLabels.length > 0 ? subfieldLabels : subfields).map((field) => <span class="topic">{field}</span>)}</div>}
 					<div class="links">
 						{pdfUrl && <a href={pdfUrl} rel="noreferrer" target="_blank">PDF ↗</a>}
 						{pageUrl && <a href={pageUrl} rel="noreferrer" target="_blank">原文 ↗</a>}
 						{doi && <button type="button" data-copy-value={doi} data-copy-label="复制 DOI">复制 DOI</button>}
 						{pageUrl && <button type="button" data-copy-value={pageUrl} data-copy-label="复制原文链接">复制链接</button>}
 					</div>
-					<details class="paper-details" open={category === 'A'}>
-						<summary>阅读完整解读<span class="sr-only">：{title}</span></summary>
-						{contentText(paper, 'relevanceReason') && <div><h4>相关性判断</h4><p set:html={renderReportInline(contentText(paper, 'relevanceReason')!)} /></div>}
-						{contentText(paper, 'abstract') && <div><h4>原文摘要</h4><p set:html={renderReportInline(contentText(paper, 'abstract')!)} /></div>}
-						{[
-							['motivation', '研究动机与目标', motivation],
-							['method', '关键方法与设置', method],
-							['results', '主要结果与物理内涵', results],
-							['limitations', '局限与适用边界', limitations],
-							['takeaway', '要点总结', takeaway],
-						].map(([, label, sectionText]) => sectionText && <div><h4>{label}</h4><div class="markdown-body" set:html={renderReportMarkdown(sectionText)} /></div>)}
+					{details.length > 0 && <details class="paper-details">
+						<summary>详细解读<span class="sr-only">：{title}</span></summary>
+						{details.map(({ title: label, text }) => <div><h4>{label}</h4><div class="markdown-body" set:html={renderReportMarkdown(text)} /></div>)}
 						{paperIndex < papers.length - 1 && <div><button class="paper-next" type="button" data-next-paper={`paper-${paperIndex + 2}`}>收起并阅读下一篇 ↓</button></div>}
-					</details>
+					</details>}
+					{hasSummary && abstract && <details class="paper-supplement">
+						<summary>原文摘要<span class="sr-only">：{title}</span></summary>
+						<div set:html={renderReportMarkdown(abstract)} />
+					</details>}
+					{(category || relevanceBasis || relevanceReason || topics.length > 0) && <details class="paper-supplement paper-relevance">
+						<summary>相关性判断<span class="sr-only">：{title}</span></summary>
+						{category && <p>相关性等级 {category}{categoryLabels[category] ? ` · ${categoryLabels[category]}` : ''}</p>}
+						{relevanceBasis && <p>判定依据 · {relevanceBasisLabels[relevanceBasis] || relevanceBasis}</p>}
+						{relevanceReason && <div set:html={renderReportMarkdown(relevanceReason)} />}
+						{topics.length > 0 && <div class="chips">{topics.map((field) => <span class="topic">{field}</span>)}</div>}
+					</details>}
 				</div>
 			</article>;
 		})}
 	</div>
 </section>)}
+
+<style>
+	.paper-summary :global(p), .paper-highlights :global(p) { margin: 0; }
+	.paper-highlights { line-height: 1.7; margin: .6rem 0 1rem; padding-inline-start: 1.4rem; }
+	.paper-highlights li + li { margin-top: .5rem; }
+	.paper-supplement { border-top: 1px solid var(--line); margin-top: .65rem; padding-top: .3rem; }
+	.paper-supplement p { margin: .4rem 0; }
+</style>

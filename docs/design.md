@@ -10,7 +10,7 @@
 上述大方向不是整领域纳入清单。聚变最高 C，仅纳入有共享机制或诊断任务的研究；
 一般约束综述、常规装置运行、堆工程、包层、燃料循环、结构材料与经济学无具体联系则 D。
 外围激光、脉冲功率、探测器、光学控制适用同一门槛。空间天体主题不扩展。
-各阶段共用范围与提示词；报告仍要求全文终审，A/B 另需总结，C 保持轻量展示。
+各阶段共用范围与提示词。报告要求全文终审，A/B 另需总结成功，C 可用原文摘要临时填补。
 子域以 `a_requirements`、`b_requirements`、`c_requirements` 分开表达等级条件；
 `adjacent_examples` 仅为参考，不自动赋予 B。语境中的 `conditional_contexts`
 表示须进一步判断的邻近对象，与真正无关的 `irrelevant_contexts` 分离。
@@ -74,8 +74,7 @@ report-site/
 | G | 自动报告和解释页 | `data/reports/auto/` |
 | H | SMTP 邮件推送 | 邮件及附件 |
 
-只有 E3 正文终审成功且依据为 `fulltext` 的论文才具备入报基础资格：A/B 还必须完成 Phase F
-总结；启用日期后的 C 可作为不带详细总结的轻量邻近观察进入报告。
+只有 E3 正文终审成功且依据为 `fulltext` 的论文才具备入报资格。A/B 还须总结成功。启用日期后的 C 可以使用已有总结或原文摘要入报。
 
 相关性分类面向“是否值得进入组内报告”，不把原创实验作为唯一正向证据：实质内容由核心方向主导、提供技术综合/比较/路线图价值的综述可判 A。B 类要求方法或器件是实质贡献，能明确指出对核心任务的参考价值及适配限制；实验、理论、数值研究和技术综述均可提供证据。adjacent example 仅为示例，不要求已展示直接迁移。仅背景提及、使用相同软件或泛泛潜在用途仍不足以判 B。
 
@@ -129,8 +128,7 @@ LLM。清洗顺序是 HTML/XML 实体解码（包括双重编码的 `&amp;#xD;`�
 人工审核不覆盖 `papers` 中的 LLM 原始结果；同一 DOI 的最新审核记录按最大 `id` 作为当前审核结果。
 报告与总结阶段使用“有效相关性分类”：没有人工审核时取 E3 的
 `llm_relevance_category`，有最新人工审核时取 `relevance_reviews.decision`。因此人工 A/B
-可使原本 C/D 的论文进入 Phase F/G；人工 C 会阻止原本 A/B 进入总结、但可按邻近观察规则进入
-报告，人工 D/uncertain 会阻止其进入总结和报告；
+可使原本 C/D 的论文进入 Phase F/G。人工 C 按启用日期和报告资格进入总结或报告。人工 D/uncertain 会阻止其进入总结和报告。
 报告快照和 WebUI 论文列表的分类筛选、计数与展示均使用有效分类；原始 LLM 分类继续保留用于追溯。
 报告快照同时使用有效分类和人工备注（备注非空时）作为展示依据。
 
@@ -149,7 +147,7 @@ LLM。清洗顺序是 HTML/XML 实体解码（包括双重编码的 `&amp;#xD;`�
 | `data/journal_overrides.json` | 可选期刊覆写，仅 `--all` 的 Phase A 读取 |
 
 阶段开关位于 `configs/settings.yaml` 的 `skip_phases`。`--daily` / `--weekly` 遵守开关，`--all` 使用 `force=True` 忽略开关；强制运行期间只临时覆盖运行时 flag，阶段结束后恢复原配置。
-`pipeline.max_papers_per_phase` 是每个阶段的全局上限，不按 Publisher 重置。Phase F 的正常队列只查询全文终审成功且最终为 A/B 的论文，避免把 C/D 的历史 pending 标记反复扫描。
+`pipeline.max_papers_per_phase` 是每个阶段的全局上限，不按 Publisher 重置。Phase F 优先查询全文终审成功且有效分类为 A/B 的论文，再按入库日期查询启用窗口内尚未入报的 C。
 运行时消费者统一通过 `from config import CFG` 读取可热加载配置。热重载先从不可变的启动
 默认值重建 `CFG`，再应用当前 YAML，保证被删除的配置项恢复默认而不是残留旧值。
 
@@ -198,10 +196,7 @@ E 只用标题和摘要做高召回筛选；A/B/C 和低置信 D 进入 E2/E3，
 后处理只消费该 cohort，复用现有全文和成功总结。报告刷新按原 sidecar DOI 集合重建，保留报告 ID、日期、scope 和已有非空 report_date；历史重建曾遗漏 report_date 的已入报论文按原 sidecar 日期补齐归属，防止晋升 B 后重复入报。新 B 总结未完成时延后刷新，原件备份。新增合格论文留在正常报告队列，不按历史日期重新分配报告。
 
 人工审核是 E3 之后的可选覆盖层。审核记录采用追加式审计，按同一 DOI 的最大 `id` 取最新决定；
-Phase F 的待总结查询仍只接受有效 A/B。Phase G 自动/用户选定报告查询以及预览报告复用有效分类：
-A/B 必须有成功的完整总结；C 从配置的启用日期起作为轻量“邻近观察”入报，只展示终审理由、摘要和
-来源链接，不调用 Phase F。该层用于缓解严格 A/B 口径造成的周报条目过少，也为 prompt 设计边界与
-表达局限可能造成的遗漏保留人工观察窗口；C 不计作正式推荐。启用日期阻止历史 C 首次上线时集中回灌。
+Phase F/G 和预览报告复用有效分类。A/B 必须总结成功才入报。C 从配置的入库启用日期起，尚未入报时进入总结队列，属于邻近观察。Phase G 收录符合条件的 C，优先展示成功的全文总结，缺失时展示原文摘要。启用日期及入报状态限制历史 C 自动回灌。
 
 ### 2. CrossRef 摘要优先与延迟页面访问
 
@@ -296,7 +291,7 @@ OpenAlex 的独立失败。OpenAlex 补全结果单独报告，不覆盖 CrossRe
 
 ### 6. 报告分离
 
-报告先由数据库行构造统一的 ReportSnapshot，原子写入版本化 JSON，再从同一份内存结构渲染 Markdown；这样 Markdown 不再是结构化数据的唯一载体。自动报告写入 `data/reports/auto/` 并标记已报告；预览报告由 `tools/preview_report.py` 写入用户指定路径且不改数据库，同时生成同名 JSON sidecar。自动、用户选定和预览报告均按有效相关性分类筛选，人工决定覆盖 E3 分类；A/B 为完整总结，启用日期后的 C 为轻量邻近观察。报告头部按 A、B、C 分别统计并解释引入 C 的原因。预览可按 `created_date` 使用 `--before-date YYYY-MM-DD` 设置严格日期上限，截止日当天不包含在内；内部的日期窗口查询也支持包含式上下界，供历史重建使用。`tools/rebuild_historical_reports.py` 默认合并扫描 `data/reports/legacy/` 与 `data/reports/auto/` 的报告日期，以相邻报告日期之间的 `created_date`（首份报告从最早记录开始）按当前数据库状态重建 Markdown 和当前 schema 的 sidecar，不修改 `report_date`。历史重建中累计首期仅保留 A/B，后续窗口收录全部 A/B/C；这是显式历史迁移策略，不改变日常自动报告的 C 启用日期。只有显式指定 `--export-public` 才会同步单份预览报告。`data/reports/user/` 保留历史用户报告及其 JSON 快照，当前 WebUI 只查看和下载。
+报告先由数据库行构造统一的 ReportSnapshot，原子写入版本化 JSON，再从同一份内存结构渲染 Markdown；这样 Markdown 不再是结构化数据的唯一载体。自动报告写入 `data/reports/auto/` 并标记已报告；预览报告由 `tools/preview_report.py` 写入用户指定路径且不改数据库，同时生成同名 JSON sidecar。自动、用户选定和预览报告均按有效相关性分类筛选，人工决定覆盖 E3 分类；A/B 要求总结成功，启用日期后的 C 可用原文摘要入报。报告开头速览三组论文及结论，分类口径位于末尾。预览可按 `created_date` 使用 `--before-date YYYY-MM-DD` 设置严格日期上限，截止日当天不包含在内；内部的日期窗口查询也支持包含式上下界，供历史重建使用。`tools/rebuild_historical_reports.py` 默认合并扫描 `data/reports/legacy/` 与 `data/reports/auto/` 的报告日期，以相邻报告日期之间的 `created_date`（首份报告从最早记录开始）按当前数据库状态重建 Markdown 和当前 schema 的 sidecar，不修改 `report_date`。历史重建中累计首期仅保留 A/B，后续窗口收录全部 A/B/C；这是显式历史迁移策略，不改变日常自动报告的 C 启用日期。只有显式指定 `--export-public` 才会同步单份预览报告。`data/reports/user/` 保留历史用户报告及其 JSON 快照，当前 WebUI 只查看和下载。
 
 公开 Astro 站点保持静态输出，但在浏览器端提供本期标题/作者/期刊/DOI/子领域搜索、A/B/C 过滤、展开偏好、复制与下一篇操作；“下一篇”按当前搜索与分类结果的可见 DOM 顺序导航。移动端使用悬浮目录和返回顶部入口。归档标题由发布日期生成，避免多期同名。公式由 Astro 构建期 KaTeX 转为自包含 HTML，不依赖访问时加载第三方 MathJax。APS 摘要保留段落后代文本；对于历史记录中出现明显公式空洞且已有 MinerU 全文的论文，ReportSnapshot 从全文 Abstract 章节恢复摘要并统一公式分隔符。
 
@@ -310,26 +305,9 @@ OpenAlex 的独立失败。OpenAlex 补全结果单独报告，不覆盖 CrossRe
 
 ### 7. Phase F 总结 schema
 
-Phase F 将 LLM 返回值规范化为 `summary_schema` v3 后再写入
-`llm_summary_result`。顶层固定为 `one_sentence`、`motivation_and_goal`、
-`key_setup_and_method`、`main_results_and_physics`、`limitations` 和
-`take_home_message`；动机、方法和要点使用固定 key，主要结果和局限使用带唯一 `key`
-的数组元素。结果分别保存 `finding`、`evidence` 与 `physical_interpretation`，局限保存
-`limitation`、`impact` 与 `basis`；其中 `study_type` 和 `basis` 是机器元数据，只保留在
-结构化 JSON，不显示在面向读者的报告中。报告将每个局限渲染为单层条目，并把 `impact`
-接在同一条目中，不再生成局限下的二级无序列表，也不依赖 LLM 生成 Markdown 标题。旧版
-字符串/Markdown 总结在读取时自动转换，缺少实质局限的占位记录会被丢弃。公开 JSON 同时提供
-`summarySchemaVersion: 3` 和结构化 `summary`，方便后续分析。报告封装版本独立为
-`schemaVersion: 2`；`content.papers[].summary` 是唯一规范的机器可读总结，旧版
-`sections` 仅作为兼容投影保留。
+Phase F 校验并保存 schema v4 到 `llm_summary_result`。顶层包含整数 `schema_version: 4`、`one_sentence`、`highlights` 和 `detail_sections`。两组有序条目均包含 `{title, text}`。一句话结论和至少一条有效速读要点是成功条件，详解可为空。模型依据论文选择标题、顺序和内容。Phase F 沿用本地文本修复和可选 FormulaFixer，也能复用数据库中的 MinerU 全文。
 
-Phase F 在写入前执行两级保护：`repair_llm_text_artifacts()` 恢复 JSON 解码时被误解释为
-退格、换页、制表符或回车的常见 LaTeX 命令，并把 `$...$` / `$$...$$` 转为报告统一的
-公式分隔符；`summary_quality_issues()` 检查一句话、方法/设置是否有实质内容、至少一个具体
-结果和最低内容量。只通过 JSON 解析但方法部分为空或实质为空的响应会标记为 failed，等待
-下一次重试，不会进入报告。历史 success
-记录可用 `tools/fix_summary_formulas.py` 递归修复，复杂 LaTeX 环境仍交给 FormulaFixer
-的独立模型处理。
+公开 JSON 封装为 `schemaVersion: 2`，`summarySchemaVersion` 表示当前生成版本。逐篇总结版本以 `content.papers[].summary.schema_version` 为准。旧固定字段和早期 Markdown 总结规范化为 v3，在读取时继续提供旧 `sections` 投影。已有报告和总结沿用保存的内容。全文总结失败的 C 类记录回退到可用原文摘要。
 
 ### 静态 KaTeX/Prince PDF 链路
 
@@ -411,7 +389,7 @@ Phase H 从 `data/email.yaml` 读取收件人，失败时回退 `.env` 的 `SMTP
 
 ### 独立 Astro 报告站点
 
-报告 Markdown/HTML 的开头决策清单中，C 类“邻近观察”只列标题和原文链接，不重复展开判断理由；逐篇论文块仍保留相关性等级、判断理由和原文摘要。
+报告 Markdown/HTML 的开头速览 A/B/C 标题和已生成的一句话结论。逐篇展开原文摘要或查看末尾的相关性理由。
 
 本轮公开阅读体验补充：报告详情页提供轻量阅读进度条；搜索与 A/B/C 过滤会同步更新分类计数、
 隐藏无结果的分类入口和移动目录数量，并在没有匹配结果时给出清除筛选提示。归档卡片将 A/B/C
@@ -424,9 +402,9 @@ Phase H 从 `data/email.yaml` 读取收件人，失败时回退 `.env` 的 `SMTP
 `data/reports/user/` 是组内特别报告的隔离目录，部署脚本没有将其导出的选项。历史重建默认直接同步到仓库内站点的 JSON 与 Markdown 下载目录，不再写入旧的同级 `MySite`；若某个日期窗口没有合格论文，不会生成空 Markdown 或 sidecar，若重建已有的空报告，会一并清理其解释页，避免公开站点出现零条目页面。
 全局布局提供站点 favicon，并使用统一的正文阅读字号；报告详情页提供与当前公开内容对应的 Markdown 下载链接。论文卡片的期刊、作者和 DOI 等元信息仍以较小字号呈现。`study_type` 是内部 schema 字段，前端不得在“关键方法与设置”中渲染。
 
-公开站点的方法说明页在每次构建前从当前有效 `summary.yaml` 渲染总结 Prompt，并只导出 Prompt、生成时间和内容指纹。页面对相关性筛选仅作流程级说明，不导出研究范围词表、完整相关性 Prompt、模型配置、论文实例或本地路径。该页面表示当前工作流，不追溯声称历史报告使用了相同 Prompt；旧的逐期 explained HTML 继续作为本地兼容产物，不进入公开站点。
+公开站点的方法说明页从 Phase F 的当前运行配置读取总结 Prompt，并只导出 Prompt、生成时间和内容指纹。页面对相关性筛选仅作流程级说明，不导出研究范围词表、完整相关性 Prompt、模型配置、论文实例或本地路径。该页面表示当前工作流，不追溯声称历史报告使用了相同 Prompt；旧的逐期 explained HTML 继续作为本地兼容产物，不进入公开站点。
 
-报告详情页按 A/B/C 提供数量概览和分类锚点，桌面目录标记当前论文，移动端使用可展开目录；A 默认展开，B/C 默认折叠并支持统一展开或收起。详细解读限制阅读行宽，窄屏必须自然回流，键盘焦点、触控目标和减少动效偏好属于静态站点的基础可访问性要求。MathJax 仅在报告正文实际含公式时加载。
+报告详情页按 A/B/C 提供数量概览和分类锚点。桌面目录标记当前论文，移动端使用可展开目录。各类论文速读默认可见，详解与辅助内容默认折叠。统一展开或收起控制只作用于详解。详细解读限制阅读行宽，窄屏必须自然回流，键盘焦点、触控目标和减少动效偏好属于静态站点的基础可访问性要求。
 
 站点吸顶行为只属于布局层的 `.site-header`。内容页面可以使用语义化 `<header>`，但不得继承导航栏的 `position: sticky`、背景模糊或层级样式。
 

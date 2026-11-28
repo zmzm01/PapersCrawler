@@ -20,21 +20,13 @@ from processors.llm_summarize_deepseek import (
 from processors.paper_relevance import LLMAPICallError, LLMResponseParseError
 from processors.prompt_explainer import render_summary_input
 from processors.summary_schema import (
+    SUMMARY_SCHEMA_VERSION,
     normalize_summary,
     summary_quality_issues,
     transform_summary_texts,
 )
 
 logger = logging.getLogger(__name__)
-
-
-def _effective_relevance_category(paper):
-    """Return the latest human-overridden category when one is available."""
-    try:
-        effective_category = paper["effective_relevance_category"]
-    except (KeyError, IndexError):
-        effective_category = None
-    return effective_category or paper["llm_relevance_category"]
 
 
 def _fix_summary_with_formula_fixer(
@@ -107,6 +99,7 @@ def phase_f_llm_summary(db):
     if domain_config.get("scope_definition"):
         papers = db.get_pending_summary_papers(
             limit=CFG.MAX_PAPERS_PER_PHASE,
+            adjacent_since=CFG.REPORT_ADJACENT_OBSERVATION_SINCE,
         )
     else:
         # Keep the legacy fallback for installations without a scope file.
@@ -117,27 +110,11 @@ def phase_f_llm_summary(db):
         logger.info("Phase F: no pending papers")
         return
 
-    relevant_papers = [
-        p for p in papers
-        if _effective_relevance_category(p) in ("A", "B")
-    ]
-
-    if not domain_config.get("scope_definition"):
-        relevant_papers = papers
-
-    skipped_count = len(papers) - len(relevant_papers)
-    if not relevant_papers:
-        logger.info(f"Phase F: no relevant papers to summarize ({skipped_count} skipped)")
-        return
-
-    if skipped_count:
-        logger.info(f"Phase F: {skipped_count} papers skipped (not relevant)")
-
     summarizer = DeepSeekPaperSummarizer(llm_api_config=CFG.LLM_API_CONFIG_DICT_SUMM)
     formula_enabled = not CFG.SKIP_FORMULA_FIX
 
     tasks = []
-    for paper in relevant_papers:
+    for paper in papers:
         doi = paper["doi"]
 
         mineru_text = ""
@@ -150,6 +127,8 @@ def phase_f_llm_summary(db):
             except Exception:
                 logger.warning(f"Cannot read fulltext file: {full_md_path}")
 
+        if not mineru_text.strip():
+            mineru_text = paper["mineru_fulltext"] or ""
         if not mineru_text.strip():
             logger.info(f"No MinerU text, skipping summary: {doi}")
             db.update_llm_summary_error(
@@ -205,6 +184,11 @@ def phase_f_llm_summary(db):
                         raise LLMResponseParseError(
                             "LLM summary must be a JSON object"
                         )
+                    if decoded_result.get("schema_version") != SUMMARY_SCHEMA_VERSION:
+                        raise LLMResponseParseError(
+                            f"Phase F requires summary schema v{SUMMARY_SCHEMA_VERSION}. "
+                            "Check the active summary prompt.",
+                        )
                     parsed = normalize_summary(decoded_result)
                     quality_issues = summary_quality_issues(parsed)
                     if quality_issues:
@@ -225,7 +209,8 @@ def phase_f_llm_summary(db):
                         formula_futures[formula_future] = (paper, timestamp)
                     else:
                         db.update_llm_summary(
-                            doi, result_str, FetchStatus.SUCCESS.value, timestamp,
+                            doi, json.dumps(parsed, ensure_ascii=False),
+                            FetchStatus.SUCCESS.value, timestamp,
                         )
                         success_count += 1
 

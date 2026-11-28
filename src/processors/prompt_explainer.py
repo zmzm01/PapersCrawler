@@ -24,7 +24,7 @@ LLM 系统提示词渲染器。
 """
 
 import logging
-from config import load_prompt, build_scope_block, build_default_prompt, load_keywords
+from config import CFG, load_prompt, build_scope_block, build_default_prompt, load_keywords
 
 logger = logging.getLogger(__name__)
 
@@ -102,16 +102,14 @@ def render_relevance_prompt() -> str:
 def render_summary_prompt() -> str:
     """渲染 Phase F 论文总结的完整 prompt。
 
-    加载 configs/prompts/summary.yaml 的 system_prompt。
-    该 yaml 无占位符，直接返回原文。
+    使用与 Phase F 一致的运行配置，涵盖本地提示词和默认后备值。
 
     Returns
     -------
     str
-        system_prompt 文本。当 load_prompt 返回 None 时返回空字符串。
+        当前生效的 system_prompt 文本。
     """
-    template = load_prompt("summary")
-    return template if template is not None else ""
+    return CFG.SUMMARIES_PROMPT
 
 
 def render_summary_input(title: str, full_text: str) -> str:

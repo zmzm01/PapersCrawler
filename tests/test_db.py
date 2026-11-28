@@ -519,6 +519,38 @@ def test_manual_review_overrides_summary_and_report_category(db):
     assert reportable[0]["manual_relevance_notes"] == "正文明确研究激光驱动束流"
 
 
+def test_summary_queue_includes_current_unreported_c_after_ab(db):
+    """Apply C reporting cutoff, effective classification and phase-wide cap."""
+    for suffix, category, created, basis in (
+        ("a", "A", "20261125", "fulltext"),
+        ("b", "B", "20261126", "fulltext"),
+        ("manual-c", "A", "2026-09-07", "fulltext"),
+        ("c", "C", "20261127", "fulltext"),
+        ("old-c", "C", "20260906", "fulltext"),
+        ("reported-c", "C", "20261126", "fulltext"),
+        ("abstract-c", "C", "20261127", "abstract_fallback"),
+        ("d", "D", "20261127", "fulltext"),
+    ):
+        doi = f"10.0000/active-{suffix}"
+        db.insert_rss_basicinfo(doi, doi, "http://x", "J", "pub", "2026")
+        db.insert_paper_created_date(doi, created)
+        db.update_llm_relevance(
+            doi, category, "[]", "high", "", "success", created, basis=basis,
+        )
+    db.save_relevance_review("10.0000/active-manual-c", "C")
+    db.mark_papers_reported(["10.0000/active-reported-c"], "2026-11-27")
+
+    def suffixes(**kwargs):
+        return [
+            row["doi"].removeprefix("10.0000/active-")
+            for row in db.get_pending_summary_papers(**kwargs)
+        ]
+
+    assert suffixes(adjacent_since="2026-09-07") == ["a", "b", "manual-c", "c"]
+    assert suffixes(adjacent_since="2026-09-07", limit=3) == ["a", "b", "manual-c"]
+    assert suffixes() == ["a", "b"]
+
+
 def test_relevance_review_queue_can_sort_by_summary_date(db):
     """Summary sorting puts newest completed summaries first and nulls last."""
     for doi, summary_date in (

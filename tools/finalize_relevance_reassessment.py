@@ -79,13 +79,15 @@ class CohortDatabase:
             limit,
         )
 
-    def get_pending_summary_papers(self, limit=0):
-        """Return only eligible cohort summaries.
+    def get_pending_summary_papers(self, limit=0, adjacent_since=""):
+        """Return eligible summaries within the historical cohort.
 
         Parameters
         ----------
         limit : int
             Maximum cohort rows, zero for all.
+        adjacent_since : str, optional
+            Live reporting cutoff. Historical reassessment summarizes A/B only.
 
         Returns
         -------

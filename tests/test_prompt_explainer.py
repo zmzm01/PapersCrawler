@@ -64,10 +64,8 @@ def test_summary_prompt_unchanged():
     assert isinstance(prompt, str) and len(prompt) > 0
     # Key phrases from configs/prompts/summary.yaml
     assert "one_sentence" in prompt
-    assert "motivation_and_goal" in prompt
-    assert "key_setup_and_method" in prompt
-    assert "main_results_and_physics" in prompt
-    assert "take_home_message" in prompt
+    assert "highlights" in prompt
+    assert "detail_sections" in prompt
 
 
 def test_summary_input_and_public_template_share_the_runtime_envelope():
@@ -185,13 +183,9 @@ def test_handles_load_prompt_none():
     assert result == ""
 
 
-def test_summary_prompt_none():
-    """When load_prompt('summary') returns None, render_summary_prompt
-    returns empty string."""
-    from processors.prompt_explainer import render_summary_prompt
+def test_summary_prompt_matches_running_config(monkeypatch):
+    """The prompt explanation uses the same active prompt as Phase F."""
+    from processors.prompt_explainer import CFG, render_summary_prompt
 
-    with patch("processors.prompt_explainer.load_prompt",
-               return_value=None) as mock_load:
-        result = render_summary_prompt()
-        mock_load.assert_called_once_with("summary")
-    assert result == ""
+    monkeypatch.setattr(CFG, "SUMMARIES_PROMPT", "Active summary prompt")
+    assert render_summary_prompt() == CFG.SUMMARIES_PROMPT

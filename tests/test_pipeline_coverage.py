@@ -1157,12 +1157,10 @@ def test_phase_e3_evidence_normalisation_and_errors(monkeypatch, tmp_path):
 def test_phase_f_summary_paths_and_formula_helper(monkeypatch, tmp_path):
     """Phase F covers summary validation, formula fixing and failures."""
     summary = {
+        "schema_version": 4,
         "one_sentence": "laser result",
-        "motivation_and_goal": "goal",
-        "key_setup_and_method": "method",
-        "main_results_and_physics": "result",
-        "limitations": [],
-        "take_home_message": "take",
+        "highlights": [{"title": "result", "text": "laser reached target"}],
+        "detail_sections": [{"title": "method", "text": "high-power laser"}],
     }
     monkeypatch.setattr(
         phase_f,
@@ -1185,16 +1183,24 @@ def test_phase_f_summary_paths_and_formula_helper(monkeypatch, tmp_path):
             "mineru_output_dir": "out",
         },
         {
-            "doi": "10/skip",
-            "title": "skip",
+            "doi": "10/adjacent",
+            "title": "adjacent",
             "llm_relevance_category": "C",
-            "mineru_output_dir": "out",
+            "mineru_output_dir": "missing",
+            "mineru_fulltext": "full text from SQLite",
         },
         {
             "doi": "10/no-text",
             "title": "none",
             "llm_relevance_category": "B",
             "mineru_output_dir": "missing",
+            "mineru_fulltext": "",
+        },
+        {
+            "doi": "10/invalid",
+            "title": "invalid",
+            "llm_relevance_category": "C",
+            "mineru_output_dir": "out",
         },
     ]
 
@@ -1202,7 +1208,8 @@ def test_phase_f_summary_paths_and_formula_helper(monkeypatch, tmp_path):
         def __init__(self):
             self.actions = []
 
-        def get_pending_summary_papers(self, limit=None):
+        def get_pending_summary_papers(self, limit=None, adjacent_since=""):
+            assert adjacent_since == phase_f.CFG.REPORT_ADJACENT_OBSERVATION_SINCE
             return rows
 
         def update_llm_summary(self, *args):
@@ -1216,6 +1223,8 @@ def test_phase_f_summary_paths_and_formula_helper(monkeypatch, tmp_path):
             pass
 
         def call_deepseek_api(self, article_text, prompt, breaker):
+            if "标题: invalid" in article_text:
+                return json.dumps({"schema_version": 4, "one_sentence": "Incomplete"})
             return json.dumps(summary)
 
     monkeypatch.setattr(phase_f, "DATA_DIR", tmp_path)
@@ -1240,8 +1249,12 @@ def test_phase_f_summary_paths_and_formula_helper(monkeypatch, tmp_path):
     (tmp_path / "out" / "full.md").write_text("full", encoding="utf-8")
     database = FakeDB()
     phase_f.phase_f_llm_summary(database)
-    assert any(action[0] == "success" for action in database.actions)
-    assert any(action[0] == "error" for action in database.actions)
+    assert {args[0] for action, args in database.actions if action == "success"} == {
+        "10/ok", "10/adjacent",
+    }
+    assert {args[0] for action, args in database.actions if action == "error"} == {
+        "10/no-text", "10/invalid",
+    }
 
 
 def test_phase_g_and_h_early_and_delivery_paths(monkeypatch, tmp_path):

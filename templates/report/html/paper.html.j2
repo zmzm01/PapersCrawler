@@ -1,66 +1,57 @@
-{# ==========================================================================
-   templates/report/html/paper.html.j2
-   --------------------------------------------------------------------------
-   单篇论文的 HTML 片段宏。Python 端已完成所有文本处理。
-
-   WARNING: The Jinja2 Environment is configured with autoescape=False.
-   All user-controlled fields are HTML-escaped in Python
-   (see _process_text_for_html and _html_escape in
-   paper_report_generator.py). Do NOT remove escaping when editing.
-   See paper_report_generator.py:_get_template_env() for rationale.
-
-   字段顺序与 markdown/paper.md.j2 保持一致：
-     出版社, 作者, 日期, DOI, 页面, 相关性等级, 判断理由, 原文摘要, 一句话,
-     研究动机与目标, 关键方法与设置, 主要结果与物理内涵, 要点总结
-   2026-07-25 删：期刊 / 相关方向 / PDF。详细说明见 markdown 版注释。
-   ========================================================================== #}
+{# Autoescaping is disabled. All paper fields must be escaped by the Python renderer. #}
 {% macro paper(p) -%}
 <section>
   <h2>{{ p.title|default('无标题') }}</h2>
+  {% if p.journal or p.authors or p.date or p.doi or p.page_url %}
   <p>{% if p.journal %}<strong>期刊:</strong> {{ p.journal }}<br>{% endif -%}
-{% if p.authors %}  <strong>作者:</strong> {{ p.authors|default('') }}<br>{% endif -%}
-{% if p.date %}  <strong>日期:</strong> {{ p.date|default('未知') }}<br>{% endif -%}
+{% if p.authors %}  <strong>作者:</strong> {{ p.authors }}<br>{% endif -%}
+{% if p.date %}  <strong>日期:</strong> {{ p.date }}<br>{% endif -%}
 {% if p.doi %}  <strong>DOI:</strong> <a href="https://doi.org/{{ p.doi }}">{{ p.doi }}</a><br>{% endif -%}
 {% if p.page_url %}  <strong>页面:</strong> <a href="{{ p.page_url }}">{{ p.page_url }}</a><br>{% endif -%}
-{% if p.relevance_category %}  <strong>相关性等级:</strong> {{ p.relevance_category }}<br>{% endif -%}
-{% if p.relevance_reason %}  <strong>判断理由:</strong> {{ p.relevance_reason }}<br>{% endif -%}
-{% if p.relevance_basis %}  <strong>判定依据:</strong> {{ p.relevance_basis }}<br>{% endif -%}
-{% if p.matched_subdomains_labels %}  <strong>相关方向:</strong> {{ p.matched_subdomains_labels|join('、') }}<br>{% endif -%}
   </p>
-{% if p.abstract %}
+  {% endif %}
+  {% if p.one_sentence %}<p><strong>一句话:</strong> {{ p.one_sentence }}</p>{% endif %}
+  {% if p.highlights %}
+  <ul class="paper-highlights">
+    {% for item in p.highlights %}<li><strong>{{ item.title }}</strong>：{{ item.text }}</li>{% endfor %}
+  </ul>
+  {% endif %}
+  {% if p.detail_sections or p.motivation_and_goal or p.key_setup_and_method or p.main_results_and_physics or p.limitations or p.take_home_message %}
+  <details class="paper-analysis">
+    <summary>详细解读</summary>
+    {% if p.detail_sections %}
+    {% for item in p.detail_sections %}
+    <h3>{{ item.title }}</h3>
+    <p>{{ item.text }}</p>
+    {% endfor %}
+    {% else %}
+    {% for label, content in [('研究动机与目标', p.motivation_and_goal), ('关键方法与设置', p.key_setup_and_method), ('主要结果与物理内涵', p.main_results_and_physics), ('局限性', p.limitations), ('要点总结', p.take_home_message)] %}
+    {% if content %}
+    <h3>{{ label }}</h3>
+    <div class="summary-section">{{ content }}</div>
+    {% endif %}
+    {% endfor %}
+    {% endif %}
+  </details>
+  {% endif %}
+  {% if p.abstract and p.has_full_summary %}
+  <details class="paper-source-abstract"><summary>原文摘要</summary><p>{{ p.abstract }}</p></details>
+  {% elif p.abstract %}
   <p><strong>原文摘要:</strong> {{ p.abstract }}</p>
-{% endif %}
-{% if p.has_full_summary %}
-{% if p.one_sentence %}
-  <p><strong>一句话:</strong> {{ p.one_sentence|default('') }}</p>
-{% endif %}
-{% if p.motivation_and_goal %}
-  <h3>研究动机与目标</h3>
-  <div class="summary-section">{{ p.motivation_and_goal|default('') }}</div>
-{% endif %}
-{% if p.key_setup_and_method %}
-  <h3>关键方法与设置</h3>
-  <div class="summary-section">{{ p.key_setup_and_method|default('') }}</div>
-{% endif %}
-{% if p.main_results_and_physics %}
-  <h3>主要结果与物理内涵</h3>
-  <div class="summary-section">{{ p.main_results_and_physics|default('') }}</div>
-{% endif %}
-{% if p.limitations %}
-  <h3>局限性</h3>
-  <div class="summary-section">{{ p.limitations|default('') }}</div>
-{% endif %}
-{% if p.take_home_message %}
-  <h3>要点总结</h3>
-  <div class="summary-section">{{ p.take_home_message|default('') }}</div>
-{% endif %}
-{% else %}
-{% if p.relevance_category == 'C' %}
-  <p><strong>说明:</strong> 本条为 C 类邻近观察，轻量展示终审理由与原文摘要，不生成详细总结。</p>
-{% else %}
-  <p><strong>说明:</strong> 无正文，无法生成详细总结。</p>
-{% endif %}
-{% endif %}
+  {% elif not p.has_full_summary %}
+  <p>暂无可用摘要。</p>
+  {% endif %}
+  {% if p.relevance_category or p.relevance_reason or p.relevance_basis or p.matched_subdomains_labels %}
+  <details class="paper-relevance">
+    <summary>相关性判断</summary>
+    <p>
+    {% if p.relevance_category %}<strong>相关性等级:</strong> {{ p.relevance_category }}<br>{% endif %}
+    {% if p.relevance_reason %}<strong>判断理由:</strong> {{ p.relevance_reason }}<br>{% endif %}
+    {% if p.relevance_basis %}<strong>判定依据:</strong> {{ p.relevance_basis }}<br>{% endif %}
+    {% if p.matched_subdomains_labels %}<strong>相关方向:</strong> {{ p.matched_subdomains_labels|join('、') }}<br>{% endif %}
+    </p>
+  </details>
+  {% endif %}
 </section>
 <hr>
 {%- endmacro %}
