@@ -139,7 +139,9 @@ class PoolBrowser:
                     'failed', failure_kind='launch_error', node_id=node,
                     proxy_route='phase_c_pool',
                 )
-        raise PoolUnavailable('Both browser backends failed to launch within budget')
+        raise PoolUnavailable(
+            'Both browser backends failed to launch within the page access time limit',
+        )
 
     def _page(self, url, doi, deadline):
         from pipeline.phase_c import _has_bot_markers, _extract_page_title
@@ -344,6 +346,11 @@ def run_pool_publisher(db, publisher, papers, settings):
                     logger.warning('Publisher pool failed [%s]: %s', doi, error.kind)
                     failures += 1
                     if failures >= CFG.PUBLISHER_MAX_CONSECUTIVE_FAILURES:
+                        logger.warning(
+                            'Publisher %s: stopping remaining article page access '
+                            'for this run after %s consecutive article page failures',
+                            publisher, failures,
+                        )
                         break
                 time.sleep(random.uniform(CFG.PUBLISHER_PAGE_DELAY_MIN,
                                           CFG.PUBLISHER_PAGE_DELAY_MAX))

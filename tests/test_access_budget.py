@@ -45,7 +45,7 @@ def test_fetch_retries_share_deadline(tmp_path, monkeypatch, clock):
     assert all(call.kwargs["timeout"] > 0 for call in scraper.page.goto.call_args_list)
 
 
-def test_pdf_prewarm_exhaustion_still_downloads(tmp_path, monkeypatch, clock):
+def test_pdf_prewarm_exhaustion_still_downloads(tmp_path, monkeypatch, clock, caplog):
     """A slow auxiliary article page must not prevent a reachable PDF."""
     elapsed, sleep = clock
     monkeypatch.setattr(CFG, "PUBLISHER_PREWARM_BUDGET_SECONDS", 5)
@@ -67,6 +67,7 @@ def test_pdf_prewarm_exhaustion_still_downloads(tmp_path, monkeypatch, clock):
     assert elapsed[0] == 5
     scraper._http_get_with_cookies.assert_called_once()
     assert scraper._operation_deadline is None
+    assert "论文页预热失败（时间上限 5 秒），继续尝试 PDF URL" in caplog.text
 
 
 def test_challenge_reload_wait_is_bounded(tmp_path, monkeypatch, clock):
@@ -86,7 +87,7 @@ def test_challenge_reload_wait_is_bounded(tmp_path, monkeypatch, clock):
     scraper.page.reload.assert_called_once()
 
 
-def test_phase_c_stops_fallback_after_budget_and_keeps_cooldown(monkeypatch, clock):
+def test_phase_c_stops_fallback_after_budget_and_keeps_cooldown(monkeypatch, clock, caplog):
     """Budget exhaustion stops backend retries and retains bot cooldown."""
     elapsed, sleep = clock
     scraper = Mock()
@@ -120,6 +121,8 @@ def test_phase_c_stops_fallback_after_budget_and_keeps_cooldown(monkeypatch, clo
     failure = db.record_publisher_page_failure.call_args
     assert failure.kwargs["failure_kind"] == "bot_block"
     assert failure.kwargs["retry_after"] is not None
+    assert "page access (per-paper) timed out (time limit: 10 s)" in failure.args[1]
+    assert "for this run after 1 consecutive article page failures" in caplog.text
 
 
 @pytest.mark.parametrize("fallback_kind", ["proxy", "backend", "none"])

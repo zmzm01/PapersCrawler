@@ -346,6 +346,8 @@ source_access:
 
 ### 页面访问等待预算
 
+页面超时日志含 `time limit` 和秒数。`per-paper` 指单篇页面访问，`prewarm` 指预热。PDF 下载前的文章页预热失败时仍继续尝试 PDF 地址。`PDF download deferred` 会列出当日总次数或出版社次数及上限，也可能提示该 DOI 今日已预约。`consecutive article page failures` 指本次运行停止该出版社的剩余页面处理。
+
 `configs/settings.yaml` 的 `source_access` 支持以下秒数设置（最小值 1）：
 
 | 设置 | 默认值 | 作用 |

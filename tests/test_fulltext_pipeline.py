@@ -55,6 +55,27 @@ def test_download_quota_persists_failed_attempts_and_publisher_limit(db):
     ).fetchone()[0] == 3
 
 
+def test_pdf_reservation_logs_distinct_deferral_reasons(db, monkeypatch, caplog):
+    """Log the reason and count from the same transaction that refused the claim."""
+    monkeypatch.setattr(CFG, "FULLTEXT_DOWNLOAD_DAILY_MAX", 2)
+    monkeypatch.setattr(CFG, "FULLTEXT_DOWNLOAD_PUBLISHER_MAX", 1)
+    caplog.set_level("INFO", logger=phase_e2_module.__name__)
+
+    def reserve(doi, publisher):
+        return phase_e2_module._reserve_pdf_download(
+            db, {"doi": doi, "publisher": publisher},
+        )
+
+    assert reserve("10/x/one", "aps")
+    assert not reserve("10/x/one", "aps")
+    assert not reserve("10/x/two", "aps")
+    assert reserve("10/x/three", "optica")
+    assert not reserve("10/x/four", "science")
+    assert "DOI already reserved today" in caplog.text
+    assert "publisher aps daily PDF download count limit reached (1/1" in caplog.text
+    assert "overall daily PDF download count limit reached (2/2" in caplog.text
+
+
 def test_accepted_paper_audit_does_not_consume_quota(db):
     """A post-redirect Accepted Paper remains audited but frees capacity."""
     assert db.claim_fulltext_download("10/x/accepted", "aps", 1, 1)
@@ -423,8 +444,8 @@ def test_phase_e2_parses_nature_page_before_downloading_pdf(monkeypatch, tmp_pat
         def update_publisher_pdf_url(self, _doi, url):
             updated_urls.append(url)
 
-        def claim_fulltext_download(self, *_args):
-            return True
+        def reserve_fulltext_download(self, *_args):
+            return SimpleNamespace(status="reserved")
 
         def finish_fulltext_download(self, *_args, **_kwargs):
             return None
@@ -594,8 +615,8 @@ def test_phase_e2_saves_html_snapshot_on_download_failure(monkeypatch, tmp_path)
         def get_relevance_screen_candidates(self, **_kwargs):
             return [row]
 
-        def claim_fulltext_download(self, *_args):
-            return True
+        def reserve_fulltext_download(self, *_args):
+            return SimpleNamespace(status="reserved")
 
         def finish_fulltext_download(self, *_args, **_kwargs):
             return None

@@ -686,8 +686,8 @@ def test_phase_e2_lazy_fallback_launch_failure_is_isolated(monkeypatch,
         def update_mineru_error(self, *args):
             self.errors.append(args)
 
-        def claim_fulltext_download(self, *_args):
-            return True
+        def reserve_fulltext_download(self, *_args):
+            return SimpleNamespace(status="reserved")
 
     class FakeDownloader:
         skip_phase_c_if_crossref_abstract = True
@@ -917,8 +917,10 @@ def test_phase_e2_download_parse_success_and_failures(monkeypatch, tmp_path):
         def update_mineru_error(self, *args):
             self.actions.append(("error", args))
 
-        def claim_fulltext_download(self, doi, *args):
-            return doi != "10/quota"
+        def reserve_fulltext_download(self, doi, *args):
+            if doi == "10/quota":
+                return SimpleNamespace(status="daily_limit", used=3, limit=3)
+            return SimpleNamespace(status="reserved")
 
         def finish_fulltext_download(self, *args):
             self.actions.append(("quota", args))
@@ -990,8 +992,8 @@ def test_phase_e2_uses_source_specific_route(monkeypatch, tmp_path):
                 "page_url": "https://opg.example/article",
             }]
 
-        def claim_fulltext_download(self, *_args):
-            return True
+        def reserve_fulltext_download(self, *_args):
+            return SimpleNamespace(status="reserved")
 
         def finish_fulltext_download(self, *_args, **_kwargs):
             return None

@@ -73,6 +73,9 @@ from config import RAW_PAGE_DIR, CFG
 class AccessBudgetExceeded(TimeoutError):
     """页面访问已耗尽共享时间预算。"""
 
+    def __init__(self, operation: str, seconds: int):
+        super().__init__(f"{operation} timed out (time limit: {seconds} s)")
+
 
 class BasePublisherScraper:
     """出版商爬虫基类。
@@ -183,18 +186,21 @@ class BasePublisherScraper:
         self.page = self.context.new_page()
 
     @contextmanager
-    def _access_budget(self, seconds):
+    def _access_budget(self, seconds, operation):
         """为嵌套页面操作设置共享截止时间并在退出时恢复。"""
         previous = getattr(self, "_operation_deadline", None)
+        previous_limit = getattr(self, "_operation_time_limit", None)
         deadlines = [time.monotonic() + seconds]
         for deadline in (previous, getattr(self, "_paper_deadline", None)):
             if deadline is not None:
                 deadlines.append(deadline)
         self._operation_deadline = min(deadlines)
+        self._operation_time_limit = (operation, seconds)
         try:
             yield
         finally:
             self._operation_deadline = previous
+            self._operation_time_limit = previous_limit
 
     def _remaining_timeout(self, milliseconds):
         """将单次等待裁剪至剩余预算，不向 Playwright 传入零超时。"""
@@ -203,7 +209,7 @@ class BasePublisherScraper:
             return milliseconds
         remaining = int((deadline - time.monotonic()) * 1000)
         if remaining <= 0:
-            raise AccessBudgetExceeded("Publisher page access budget exhausted")
+            raise AccessBudgetExceeded(*self._operation_time_limit)
         return min(milliseconds, remaining)
 
     def _navigation_timeout(self):
@@ -217,7 +223,7 @@ class BasePublisherScraper:
         allowed = self._remaining_timeout(milliseconds)
         self.page.wait_for_timeout(allowed)
         if allowed < milliseconds:
-            raise AccessBudgetExceeded("Publisher page access budget exhausted")
+            raise AccessBudgetExceeded(*self._operation_time_limit)
 
     def prewarm(self):
         """在辅助预热预算内建立出版社会话。
@@ -227,7 +233,9 @@ class BasePublisherScraper:
         bool
             是否成功完成预热。
         """
-        with self._access_budget(CFG.PUBLISHER_PREWARM_BUDGET_SECONDS):
+        with self._access_budget(
+            CFG.PUBLISHER_PREWARM_BUDGET_SECONDS, "Publisher session prewarm",
+        ):
             return self._prewarm()
 
     def _prewarm(self):
@@ -261,7 +269,10 @@ class BasePublisherScraper:
             logger.info("Prewarm done for %s", type(self).__name__)
             return True
         except Exception as exc:
-            logger.warning("Prewarm failed for %s: %s", type(self).__name__, exc)
+            logger.warning(
+                "Publisher session prewarm failed for %s (time limit: %s s): %s",
+                type(self).__name__, CFG.PUBLISHER_PREWARM_BUDGET_SECONDS, exc,
+            )
             return False
 
     # ──────────────────────────────────────────────────────────
@@ -523,7 +534,10 @@ class BasePublisherScraper:
             getattr(self.page, "url", None) if url else None
         )
         try:
-            with self._access_budget(CFG.PUBLISHER_PAPER_BUDGET_SECONDS):
+            with self._access_budget(
+                CFG.PUBLISHER_PAPER_BUDGET_SECONDS,
+                "Publisher article page access (per-paper)",
+            ):
                 return self._fetch_page(url, html_path, timeout)
         except Exception:
             # Capture only this attempt's page, never a previous paper's HTML.
@@ -1199,7 +1213,10 @@ class BasePublisherScraper:
         # 先在论文页面建立上下文（referrer / cookie / session）
         if page_url:
             logger.debug(f"访问论文页面建立上下文: {page_url}")
-            with self._access_budget(CFG.PUBLISHER_PREWARM_BUDGET_SECONDS):
+            with self._access_budget(
+                CFG.PUBLISHER_PREWARM_BUDGET_SECONDS,
+                "Article page prewarm before PDF download",
+            ):
                 try:
                     self.page.goto(
                         page_url, wait_until="domcontentloaded",
@@ -1213,7 +1230,10 @@ class BasePublisherScraper:
                     # A DOI landing page may timeout or be blocked while the
                     # actual PDF endpoint is still reachable.  Keep trying the
                     # supplied PDF URL instead of aborting the whole chain.
-                    logger.warning("论文页预热失败，继续尝试 PDF URL: %s", error)
+                    logger.warning(
+                        "论文页预热失败（时间上限 %s 秒），继续尝试 PDF URL: %s",
+                        CFG.PUBLISHER_PREWARM_BUDGET_SECONDS, error,
+                    )
                     try:
                         page_html = self.page.content()
                         if isinstance(page_html, str) and page_html:

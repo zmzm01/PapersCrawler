@@ -434,7 +434,8 @@ def phase_c_publisher(db, publishers):
                 for attempt, is_proxy_fallback, backend_override in retry_plan:
                     if time.monotonic() >= paper_deadline:
                         last_error = AccessBudgetExceeded(
-                            "Publisher page access budget exhausted"
+                            "Publisher article page access (per-paper)",
+                            CFG.PUBLISHER_PAPER_BUDGET_SECONDS,
                         )
                         break
                     is_fallback = is_proxy_fallback or bool(backend_override)
@@ -446,7 +447,7 @@ def phase_c_publisher(db, publishers):
                         if time.monotonic() + cooloff >= paper_deadline:
                             logger.info(
                                 "Skipping normal retry cooldown; preserving remaining "
-                                "budget for configured fallback [%s]", paperDOI,
+                                "page access time for configured fallback [%s]", paperDOI,
                             )
                             continue
                         time.sleep(cooloff)
@@ -532,7 +533,8 @@ def phase_c_publisher(db, publishers):
                                     )
                         if time.monotonic() >= paper_deadline:
                             raise AccessBudgetExceeded(
-                                "Publisher page access budget exhausted"
+                                "Publisher article page access (per-paper)",
+                                CFG.PUBLISHER_PAPER_BUDGET_SECONDS,
                             )
                         attempt_scraper._paper_deadline = paper_deadline
                         attempt_scraper.fetch_page(page_url, timeout=timeout)
@@ -833,7 +835,11 @@ def phase_c_publisher(db, publishers):
                             )
                     consecutive_failures += 1
                     if consecutive_failures >= CFG.PUBLISHER_MAX_CONSECUTIVE_FAILURES:
-                        logger.warning(f"Publisher {publisher_key}: {consecutive_failures} consecutive failures, aborting")
+                        logger.warning(
+                            "Publisher %s: stopping remaining article page access "
+                            "for this run after %s consecutive article page failures",
+                            publisher_key, consecutive_failures,
+                        )
                         break
 
                 delay = random.uniform(CFG.PUBLISHER_PAGE_DELAY_MIN, CFG.PUBLISHER_PAGE_DELAY_MAX)

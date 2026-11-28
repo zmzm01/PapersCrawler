@@ -19,6 +19,31 @@ from sources.publisher import BasePublisherScraper
 logger = logging.getLogger(__name__)
 
 
+def _reserve_pdf_download(db, paper):
+    """Reserve a PDF download or log why this attempt was deferred."""
+    doi = paper["doi"]
+    publisher = paper["publisher"]
+    reservation = db.reserve_fulltext_download(
+        doi, publisher, CFG.FULLTEXT_DOWNLOAD_DAILY_MAX,
+        CFG.FULLTEXT_DOWNLOAD_PUBLISHER_MAX,
+    )
+    if reservation.status == "reserved":
+        return True
+    if reservation.status == "already_reserved":
+        logger.info("Phase E2 PDF download deferred [%s]: DOI already reserved today", doi)
+    else:
+        scope = (
+            "overall" if reservation.status == "daily_limit"
+            else f"publisher {publisher}"
+        )
+        logger.info(
+            "Phase E2 PDF download deferred [%s]: %s daily PDF download count "
+            "limit reached (%s/%s attempts reserved)",
+            doi, scope, reservation.used, reservation.limit,
+        )
+    return False
+
+
 def _launch_downloader(db, publisher, downloader_class, session_dir, proxy,
                        preferred_backend=None):
     """Launch an E2 downloader with configured backend fallback."""
@@ -282,14 +307,10 @@ def phase_e2_mineru(db):
                 continue
             reserved.append(dict(paper, _quota_reserved=False))
             continue
-        if db.claim_fulltext_download(
-                paper["doi"], paper["publisher"],
-                CFG.FULLTEXT_DOWNLOAD_DAILY_MAX,
-                CFG.FULLTEXT_DOWNLOAD_PUBLISHER_MAX):
+        if _reserve_pdf_download(db, paper):
             reserved.append(dict(paper, _quota_reserved=True))
         else:
             deferred_count += 1
-            logger.info("Phase E2 daily download quota exhausted: %s", paper["doi"])
 
     papers_with_pdf = reserved
     if not papers_with_pdf:
@@ -544,12 +565,8 @@ def phase_e2_mineru(db):
                     continue
 
                 if not local_pdf_is_valid and not paper.get("_quota_reserved"):
-                    if not db.claim_fulltext_download(
-                            doi, paper["publisher"],
-                            CFG.FULLTEXT_DOWNLOAD_DAILY_MAX,
-                            CFG.FULLTEXT_DOWNLOAD_PUBLISHER_MAX):
+                    if not _reserve_pdf_download(db, paper):
                         deferred_count += 1
-                        logger.info("Phase E2 daily download quota exhausted: %s", doi)
                         continue
                     paper["_quota_reserved"] = True
 

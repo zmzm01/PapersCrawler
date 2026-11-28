@@ -42,6 +42,7 @@ db.py
 import hashlib
 import json
 import sqlite3
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 from enum import Enum
@@ -99,6 +100,15 @@ class FetchStatus(str, Enum):
     SUCCESS = "success"         # 处理成功完成
     FAILED = "failed"           # 处理失败 (可定时重试)
     SKIPPED = "skipped"         # 因条件不满足跳过 (如关键词无命中)
+
+
+@dataclass(frozen=True)
+class PdfDownloadReservation:
+    """Outcome and applicable count from an atomic PDF reservation."""
+
+    status: str
+    used: int | None = None
+    limit: int | None = None
 
 
 # ------------------------------------------------------------------
@@ -2293,7 +2303,15 @@ class DatabaseClient:
 
     def claim_fulltext_download(self, doi, publisher, daily_max=3,
                                 publisher_daily_max=2):
-        """Atomically reserve one daily PDF attempt.
+        """Return whether one daily PDF attempt was atomically reserved."""
+        return self.reserve_fulltext_download(
+            doi, publisher, daily_max, publisher_daily_max,
+        ).status == "reserved"
+
+    def reserve_fulltext_download(
+        self, doi, publisher, daily_max=3, publisher_daily_max=2,
+    ):
+        """Atomically reserve one daily PDF attempt and report the outcome.
 
         Failed attempts consume the reservation too.  ``BEGIN IMMEDIATE``
         serializes concurrent callers, so repeated/manual runs cannot bypass
@@ -2301,8 +2319,8 @@ class DatabaseClient:
 
         Returns
         -------
-        bool
-            True when a reservation was inserted, otherwise False.
+        PdfDownloadReservation
+            Reservation status and the count for any reached limit.
         """
         local_date = self._local_date()
         try:
@@ -2324,10 +2342,15 @@ class DatabaseClient:
             ).fetchone()
             if already_claimed:
                 self.conn.rollback()
-                return False
-            if total >= int(daily_max) or source >= int(publisher_daily_max):
+                return PdfDownloadReservation("already_reserved")
+            if total >= int(daily_max):
                 self.conn.rollback()
-                return False
+                return PdfDownloadReservation("daily_limit", total, int(daily_max))
+            if source >= int(publisher_daily_max):
+                self.conn.rollback()
+                return PdfDownloadReservation(
+                    "publisher_limit", source, int(publisher_daily_max),
+                )
             self.conn.execute(
                 """INSERT INTO fulltext_download_events
                    (doi, publisher, local_date, attempted_at, status)
@@ -2336,7 +2359,7 @@ class DatabaseClient:
                  datetime.now(ZoneInfo("Asia/Shanghai")).isoformat()),
             )
             self.conn.commit()
-            return True
+            return PdfDownloadReservation("reserved")
         except Exception:
             self.conn.rollback()
             raise
