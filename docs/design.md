@@ -23,7 +23,7 @@ PapersCrawler 自动追踪配置的学术期刊，经过元数据补全、Publis
 - 全文获取依赖使用者已有的机构访问权限，不提供绕过付费墙的功能。
 - 单篇论文失败不得阻塞同阶段其他论文。
 - 所有阶段状态持久化到 SQLite，支持断点续跑和精确重置。
-- WebUI 是监控、报告阅览和人工相关性审核工作台，不负责启动流水线或编辑配置。
+- WebUI 是监控、报告阅览、人工相关性审核和 E2 PDF 补传工作台，不负责启动流水线或编辑配置。
 
 ## 项目结构
 
@@ -68,11 +68,15 @@ report-site/
 | B | CrossRef → OpenAlex 元数据补全 | 作者、日期、期刊、摘要、全文候选 |
 | C | Publisher 页面抓取 | 页面摘要、正文链接、PDF 链接 |
 | E | 标题/摘要高召回初筛 | `relevance_screen_*` |
-| E2 | 受持久化配额保护的 PDF 下载和 MinerU 解析 | `mineru_*`、`full.md` |
+| E2 | 受持久化配额保护的 PDF 下载和 MinerU 解析，记录下载前诊断 | `mineru_*`、`full.md` |
 | E3 | 正文相关性终审 | `llm_relevance_*` |
 | F | LLM 结构化总结 | `llm_summary_*` |
 | G | 自动报告和解释页 | `data/reports/auto/` |
 | H | SMTP 邮件推送 | 邮件及附件 |
+
+E2 按候选记录预热超时和 Accepted Paper 信号，并沿用 `fulltext_download_events.details_json` 保存最终尝试的诊断。预热监听器只在当前候选的文章页导航期间存在。候选级日志保留 DOI 与来源，子请求仅按域名和资源类型汇总。
+
+APS 的文章解析和 E2 复用结构化状态判断，只有文章状态列表的 `li.article-feature-tag` 完整文本为 `Accepted Paper` 才命中 HTML 信号。正式文章页也可能包含站点级 `Accepted Papers Filter Modal`。已有 `/accepted/` URL 信号独立判断。
 
 只有 E3 正文终审成功且依据为 `fulltext` 的论文才具备入报资格。A/B 还须总结成功。启用日期后的 C 可以使用已有总结或原文摘要入报。
 
@@ -212,7 +216,7 @@ CrossRef 请求失败或任一关键字段（标题、作者、日期、摘要�
 时，E2 不把这些候选中的文章页或 DOI 页冒充 PDF；默认先通过 Publisher 页面解析下载链接，
 IOP 已有明确 PDF 候选时优先尝试该地址。只有明确的 PDF 候选交给下载器。这样可处理 Nature
 Article in Press 使用的 `_reference.pdf` 等非标准文件名。Phase C 摘要代理与 Phase E2 PDF
-路由隔离：E2 不使用 Phase C 节点池，HTTP Session 设置 `trust_env=False`；默认使用机构网络，Optica 的浏览器及 HTTP 下载显式使用其来源代理；
+路由隔离：E2 的 HTTP Session 设置 `trust_env=False`。默认使用机构网络，确认开放的 PDF 可在直连失败后使用共享代理，Optica 使用来源专属代理。
 多个已确认候选地址按来源优先级依次尝试。
 
 明确的 PDF 候选包括 IOP 的末尾 `/pdf` 端点；IOPScraper 设置
@@ -252,19 +256,21 @@ Chromium 146.0.7680.177.5，包升级与浏览器构建更新分别核对。
 
 ### 4. 全文下载配额
 
-E2 将本地有效 PDF 与联网下载按来源分组处理，本地解析不依赖浏览器、不消耗下载配额或下载等待。确认 not_yet_published 后终止该篇本轮候选与浏览器回退，保持 skipped 状态及审计；阶段汇总区分 success、failed、skipped 与 deferred（配额暂缓）。下载间隔仅在下一篇需要联网下载时等待，不在组末尾空等。
+E2 将本地有效 PDF 与联网下载按来源分组处理，本地解析不依赖浏览器、不消耗下载配额或下载等待。出版社尚未发布时停止出版社尝试，仍可使用已验证的独立开放版本。没有合格开放来源则记为 skipped；来源冷却和配额延期记为 deferred。下载间隔仅在下一篇需要联网下载时等待，不在组末尾空等。
 
 E2 使用 `fulltext_download_events` 通过事务占位，按 Asia/Shanghai 自然日限制总尝试数和单 Publisher 尝试数。同一 DOI 当天最多进行一次实际下载，失败也计入配额；重定向后才确认的 Accepted Paper 记为 `skipped/not_yet_published`，不计入配额。
 
 ### 5. 错误隔离与重试
 
+Phase C/E2 审计分别记录预热、文章页与 PDF 请求。预热收到验证响应时按 `prewarm` 记账，浏览器启动失败使用 `launch`。新增的 `browser_backend_events.response_json` 保存 HTTP 状态、最终域名、已识别的登录地址、`CF-Mitigated` 和 Ray ID。WebUI 仅展示这些响应字段及审计中的原因分类，查询页接受阶段和精确 DOI。历史事件的响应字段为空时展示缺失状态。
+
+Phase C 在主文档提交后按 DOI 和目标字段判断文章就绪。Phase E2 优先复用本地 PDF，并按开放证据与版本选择直接 PDF。明确验证、权限拒绝和限流会停止访问对应来源。
+
 MinerU 上传后在输出目录原子保存 `.mineru-task.json`（`batch_id`、`sha256`、`filename`），
 轮询或结果下载暂时失败后续查原任务；只有任务明确不存在/终止失败或输入改变时重新提交，
 完成后移除记录。无数据库迁移；旧日志中的任务 ID 不自动导入，记录损坏时停止该篇。
 
-页面访问默认单篇共享 180 秒预算，辅助预热 30 秒、单次导航上限 30 秒；配置属于
-`source_access`。Phase C 的重试、回退与冷却共享截止时间；浏览器启动和清理不作强制中断。
-第三轮冷却无法装入剩余预算时跳过该轮，保留后续回退机会；不重新分配单篇总预算。回退预热只有在剩余时间大于预热预算加 45 秒时执行。页面获取按尝试清除 HTML，失败时仅采集已离开原页面或 URL 与本次目标一致的页面；导航未推进时重试原目标，不重试上一篇 URL。
+生产 Phase C 的页面尝试默认预算 60 秒，辅助预热和单次导航各上限 30 秒。瞬时导航故障的单次重试共享同一截止时间。页面获取按尝试清除 HTML，失败快照仅使用当前目标页。
 页面访问和预热超时在日志及运行摘要中标注操作及时间上限（秒）。超时后仍保留已识别 Bot 的冷却、隔离状态和来源连续失败中止策略。PDF 预约在现有事务内区分总次数上限、出版社次数上限和同 DOI 当日重复预约。
 
 运行指标新增 `failure_counts`（阶段到失败来源记录数）和 `error_samples[].source`。
@@ -282,10 +288,10 @@ OpenAlex 的独立失败。OpenAlex 补全结果单独报告，不覆盖 CrossRe
   Bot Manager/验证码拦截时，C 阶段将 `failure_kind` 记为 `bot_block`，递增重试次数并写入
   `retry_after`；daily 只在冷却结束且未达到 `source_access.bot_max_retries` 时自动重置，达到上限
   后保持隔离，不再无限重复启动浏览器。历史错误文本含 `bot block` 的旧记录也按隔离处理。
-  `tools/run_pipeline.py --retry-bot-blocks` 可显式绕过冷却和隔离，并仅让已标记为 Bot 阻断的论文
-  绕过摘要短路，执行一次人工强制重试；其他已有摘要的论文仍保持短路。
-- 来源站点访问支持 Cloudflare challenge reload、失败熔断、持久化浏览器上下文和 HTML 错误快照。`source_access.routes.<source>` 定义该来源的主访问路由，Phase C 与 E2 的延迟页面解析及 PDF 下载共用；常规 Phase C 抓取重试耗尽后，可用 `source_access.fallback_proxy_url` 启动独立代理上下文再尝试一次。`BasePublisherScraper` 在构造时初始化空 HTML，错误快照优先使用缓存内容，并在页面/事件循环已关闭时跳过 live content 读取，确保导航在生成页面内容前失败时不会被二次快照异常遮蔽；E2 的页面解析或 PDF 下载失败也会按 DOI 和操作类型保存诊断 HTML。`import_local_pdf.py` 将 PDF 落盘和 MinerU 状态重置作为一次明确提交的数据库操作。
-- 浏览器后端通过统一适配层注入。Phase C 与 E2 默认使用 Camoufox；启动失败、单篇页面抓取失败或 PDF 下载链失败时，按配置使用 Cloakbrowser 回退一次。两个同步 Playwright manager 不得在同一线程嵌套：E2 切换后端前先关闭当前 downloader，成功后由 fallback 接管同一 publisher 的剩余任务；fallback 启动失败时尝试恢复主后端，保持后续论文可运行。E2 回退属于原下载尝试，不重复占用配额；Phase C 无法恢复主后端时继续保留可用 fallback。downloader 会持续携带后端角色，因此 fallback 接管后的所有后续事件仍正确标记 `is_fallback`。`browser_backend_events` 还记录 `fallback_kind`（`launch_backend`、`task_backend`、`proxy` 或组合值）、`proxy_route` 与 `retry_index`，不能再把备用代理成功误读为 Cloakbrowser 成功；旧 `is_fallback` 字段继续兼容。该审计是非阻塞旁路，写入异常只记录日志。
+  `tools/run_pipeline.py --retry-bot-blocks` 可显式重置论文级冷却和隔离，并允许已标记为 Bot 阻断的论文
+  跳过摘要短路。来源级冷却继续生效。验证页沿用配置的 Bot 冷却，登录或权限拒绝的来源冷却为 15 分钟。
+- Phase C 与 E2 共用来源专属路由。Phase C 的普通来源依次尝试直连、共享代理和代理上的浏览器后端回退。E2 的出版社下载使用现有直连或来源专属代理；开放候选使用独立 HTTP 传输。在挑战、权限拒绝或限流后暂停对应来源，浏览器后端回退仅用于可回退的故障。
+- 浏览器后端由统一适配层启动。每次换路由或后端前关闭当前上下文，以免嵌套同步 Playwright manager。E2 回退只服务本篇，下一篇从常规路由和主后端开始。浏览器审计按 DOI 和尝试阶段记录结果、耗时、`fallback_kind` 与 `proxy_route`，保留旧事件兼容性。审计写入失败只告警。
 - LLM 请求支持指数退避和 circuit breaker。
 - LLM 支持按角色切换 OpenAI Chat Completions 与 Anthropic Messages 协议；HTTP 4xx 错误会保留有限长度的服务端响应正文，便于定位网关参数不兼容。
 
@@ -343,6 +349,8 @@ WebUI 使用 FastAPI + Jinja2，当前页面如下：
 | Report | `/report` | 只读报告查看和下载 |
 | Relevance Review | `/relevance-review` | 全文终审、随机待审跳转和摘要抽查 cohort |
 | Review Detail | `/relevance-review/{doi}` | 查看摘要/全文/LLM 结果并提交审核 |
+| Phase E2 失败 | `/e2-failures` | 查找全文失败、打开来源链接、补传或复用本地 PDF |
+| 抓取错误 | `/source-errors` | 按阶段和 DOI 检索失败请求及响应证据 |
 
 WebUI 的表现层以中文为默认阅读语言，同时保留现有中英文切换。导航、页面标题、筛选控件和
 状态提示应使用同一套层级与间距；窄屏时侧栏折叠为可展开导航，论文表格和审核队列转为带字段
@@ -352,7 +360,9 @@ WebUI 的表现层以中文为默认阅读语言，同时保留现有中英文�
 审核队列的详情、分页、随机审核与返回导航必须安全编码 DOI，并携带当前审核模式及筛选上下文，避免进入详情后静默重置用户已经设置的筛选条件。
 队列行同时提供整行键盘/鼠标入口和显式审核按钮；窄屏将表格转为带字段标签的卡片。详情保存期间禁用重复提交，并提供仅保存与保存后继续审核的键盘快捷键。
 
-唯一写入端点是 `POST /api/relevance-reviews`，只接受固定决策值和长度受限的备注/审核人字段。全文终审结果进入 `relevance_reviews` 并可覆盖有效分类；摘要抽查结果进入隔离的 `relevance_audit_reviews`，只用于估计门禁漏检率。抽查 cohort 保存模型实际看到的标题、摘要及旧判断快照；同名注册必须具有完全相同的样本哈希和抽样参数。旧版 cohort 缺少输入快照时退回当前元数据并显示警告，不能据此直接估计历史漏检率。`uncertain` 以 schema 规定的小写形式保存。审核队列将触发过 `C → A/B` 独立复核的记录置于最高优先级；详情页展示初筛、全文主判、复核模型及复核前类别。队列也支持 Summary 时间（新到旧）排序，空 Summary 时间排在最后。
+审核写入端点 `POST /api/relevance-reviews` 只接受固定决策值和长度受限的备注/审核人字段。全文终审结果进入 `relevance_reviews` 并可覆盖有效分类；摘要抽查结果进入隔离的 `relevance_audit_reviews`，只用于估计门禁漏检率。抽查 cohort 保存模型实际看到的标题、摘要及旧判断快照；同名注册必须具有完全相同的样本哈希和抽样参数。旧版 cohort 缺少输入快照时退回当前元数据并显示警告，不能据此直接估计历史漏检率。`uncertain` 以 schema 规定的小写形式保存。审核队列将触发过 `C → A/B` 独立复核的记录置于最高优先级；详情页展示初筛、全文主判、复核模型及复核前类别。队列也支持 Summary 时间（新到旧）排序，空 Summary 时间排在最后。
+
+E2 失败页查询当前失败及已回到待处理、仍保留失败原因的论文。对旧记录，用已知错误文本识别曾跳过的 Accepted Paper 或非研究条目。当前初筛仍符合 E2 条件的条目可通过 `POST /api/e2-failures/{paper_id}/pdf` 补传或复用本地 PDF，使用和流水线一致的 DOI 目录。端点只接受 `application/pdf`，限制请求体为 100 MiB，并检查文件签名。上传和自动下载均在目标目录先写完临时文件，再发布至 `paper.pdf`。上传提交前在事务中重检失败与筛选状态，文件完整落盘后提交 `pending` 状态和错误清理。已有有效 PDF 可用同一端点和 `reuse=true` 重新排队。
 
 安全边界：
 
@@ -472,17 +482,15 @@ SQLite 数据库、报告输出和其他运行时文件由 `.gitignore` 排除�
 - [`docs/tasks.md`](tasks.md)：近期任务与当前上下文。
 - [`docs/archive/`](archive/)：历史设计、使用手册和完整任务流水账。
 
-## Phase C 节点池
+## 来源访问预算与运行历史
 
-`source_access.phase_c_pool` 是独立于来源专属代理的可选 Phase C 路由，首版只支持 APS。每次来源处理读取 MESL 本地快照（SS URI/Base64 或 Mihomo YAML），以去除显示名称后的完整连接参数 SHA-256 前 20 位作为稳定节点标识。连接参数变化创建新标识；不以节点名称或中转域名宣称独立出口。
+Phase C 按路由与后端组合分配 60 秒，E2 补链接和下载分别分配 90 和 120 秒。主文档提交后按目标 DOI 与所需字段判就绪。生产 APS 走普通来源路由，独立节点池只用于诊断。`publisher_rate_limits` 以来源标识为主键，保存出版社、独立 PDF 来源以及 OpenAlex 的冷却。独立 PDF 来源以 `pdf:<host>` 表示。下载配额按 DOI 预约一次，各路由重试共享预约。
 
-`ProxyPool` 持有私有 Mihomo 子进程、认证控制 API、单一 select 组和运行锁。不开启 TUN，入口只监听 loopback，剔除子进程代理环境变量，不修改系统服务。运行目录 `data/phase_c_pool` 权限 0700，配置与原子写入的 `state.json` 权限 0600。配置检查和启动输出不回显节点凭据。来源文件缺失、配置拒绝、端口占用、锁冲突、控制器失效或全部节点冷却均作为基础设施故障处理；当前来源停止、其他来源继续，阶段最后报告异常，待处理论文保持原状态。
+`paper_fulltext_locations.openalex_oa_pdf` 保存同一 DOI 和 URL 的直接开放 PDF 证据，合并到已有候选时同步更新来源、版本及许可。自动下载开放版本时要求该证据及 `publishedVersion` 或 `acceptedVersion`。`fulltext_oa_negative_cache` 缓存有效负结果七天。`fulltext_download_events.details_json` 保存成功采用的版本与来源，PDF 落盘即保存成功结果。`papers.mineru_pdf_manual` 区分手动导入和普通本地复用。`browser_backend_events.request_count` 记录应用发起的顶层请求数。
 
-健康状态分为全局节点网络冷却和出版社×节点挑战冷却，默认分别 15 分钟和 24 小时；记录最近成功、耗时、连续失败及 preferred 节点。选取顺序为可用的最近成功节点，然后稳定 ID 排序；解析错误不惩罚节点，HTTP 429 停止来源并持久化 Retry-After（缺失/无效默认 1 小时）。不进行全池出版社探测或按请求轮换。
+`pipeline_run_history` 每次运行一行，主键 `run_id`，完成时间建索引。关系字段保存模式、时间与状态，`phases_json` 与 `metrics_json` 保存阶段结果及结构化计数。采集通过运行数据库连接上的临时触发器观察实际写入，记录本次发现、最终论文结果与浏览器审计。阶段级异常只保存类型。CLI 和 WebUI 读取持久化历史，日志轮转不影响查询。
 
-`PoolBrowser` 复用成功浏览器；切换节点前关闭旧浏览器和专用 Mihomo 的旧连接。profile 按来源/节点/后端隔离并保留，不沿用普通 scraper 关闭时删除 profile 的行为。每篇最多 2 个节点，各最多 80 秒，并受全局单篇预算约束；启动后端回退也计入预算，池路径替代旧的普通重试/固定代理回退组合。每 2 秒观察当前页面，以 HTTP 200、目标 DOI 与非空摘要判就绪，不执行固定 45 秒等待。导航停留在旧页时不读取旧 HTML。成功写回、Accepted Paper 和非研究论文处置沿用 Phase C 规则，最终论文失败只记一次；节点挑战冷却不等于论文 Bot 冷却。
-
-`browser_backend_events` 兼容迁移增加可空 `node_id TEXT`、`switch_reason TEXT`，`proxy_route=phase_c_pool`，节点回退为 `fallback_kind=pool_node`。诊断 CLI 使用独立运行目录，记录脱敏 JSON，不连接论文数据库、不发通知。E2 不读取池配置：Optica 继续使用显式来源代理，其他来源保持机构访问。
+访问决策依据 [HTTP Retry-After](https://datatracker.ietf.org/doc/html/rfc9110#section-10.2.3)、[Cloudflare 验证页标识](https://developers.cloudflare.com/cloudflare-challenges/challenge-types/challenge-pages/detect-response/)、[OpenAlex 开放版本字段](https://help.openalex.org/data/works/open-access/)和 [Crossref REST API 访问建议](https://www.crossref.org/documentation/retrieve-metadata/rest-api/access-and-authentication)。
 
 ### 发布说明（2026-11-01）
 
