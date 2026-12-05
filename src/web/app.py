@@ -25,6 +25,7 @@ import logging
 import json
 import os
 import threading
+from tempfile import SpooledTemporaryFile
 from urllib.parse import quote, urlencode, urlsplit
 
 from pydantic import BaseModel
@@ -43,6 +44,7 @@ from config import _check_mineru_token
 _check_mineru_token()
 
 from fastapi import FastAPI, HTTPException, Request
+from fastapi.concurrency import run_in_threadpool
 from pipeline.run_history import list_runs
 from fastapi.responses import (
     FileResponse,
@@ -54,7 +56,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
 from config import (
-    DB_PATH, AUTO_REPORT_DIR, USER_REPORT_DIR,
+    DB_PATH, AUTO_REPORT_DIR, USER_REPORT_DIR, MINERU_OUTPUT_DIR,
     DATA_DIR, load_publishers,
 )
 from db.database import (
@@ -63,6 +65,7 @@ from db.database import (
     EFFECTIVE_RELEVANCE_CATEGORY_SQL,
     LATEST_RELEVANCE_REVIEW_CTE,
 )
+from local_pdf import is_valid_pdf_file, pdf_directory_name, store_pdf_if_missing
 
 app = FastAPI(title="PapersCrawler")
 
@@ -419,6 +422,145 @@ async def papers_page(
         "has_summary_filter": has_summary,
         "page": page, "per_page": per_page, "total_count": total_count,
     })
+
+
+# ── Phase E2 recovery ─────────────────────────────────────────────────────────
+
+PDF_UPLOAD_LIMIT = 100 * 1024 * 1024
+E2_PAGE_SIZE = 25
+
+
+def _external_paper_url(value):
+    """Allow only absolute HTTP(S) paper links with a valid host."""
+    url = (value or "").strip()
+    try:
+        parsed = urlsplit(url)
+        if parsed.scheme in {"http", "https"} and parsed.hostname and parsed.username is None:
+            return url
+    except ValueError:
+        pass
+    return ""
+
+
+def _local_e2_pdf(doi):
+    """Find the E2 PDF path for a stored DOI within the configured root."""
+    root = MINERU_OUTPUT_DIR.resolve()
+    directory = root / pdf_directory_name(doi)
+    path = directory / "paper.pdf"
+    if directory.parent != root or directory.is_symlink() or path.is_symlink():
+        raise ValueError("Unsafe local PDF path")
+    return path
+
+
+@app.get("/e2-failures", response_class=HTMLResponse)
+def e2_failures_page(request: Request, search: str = "", page: int = 1):
+    """Render the Phase E2 failures and their manual recovery actions.
+
+    Parameters
+    ----------
+    request : Request
+        Browser request for the failure queue.
+    search : str, optional
+        Search text for title or DOI.
+    page : int, optional
+        One-based page number.
+    """
+    search = search.strip()[:300]
+    with DatabaseClient(DB_PATH) as db:
+        _ensure_database_initialized(db)
+        rows, total, page = db.get_e2_failures(search, page, E2_PAGE_SIZE)
+        open_locations = {
+            row["doi"]: [
+                {"url": url, "host": urlsplit(url).hostname, "version": item.get("version")}
+                for item in db.get_fulltext_locations(row["doi"])
+                if item["source"] == "openalex" and item["is_oa"]
+                and (url := _external_paper_url(item["url"]))
+            ]
+            for row in rows
+        }
+    papers = []
+    for row in rows:
+        paper = dict(row)
+        paper["page_url"] = _external_paper_url(row["page_url"])
+        paper["pdf_url"] = _external_paper_url(row["pdf_url"])
+        paper["doi_url"] = "https://doi.org/" + quote(row["doi"], safe="/")
+        paper["open_locations"] = open_locations[row["doi"]]
+        paper["local_pdf"] = False
+        paper["path_unavailable"] = False
+        if paper["eligible"]:
+            try:
+                paper["local_pdf"] = is_valid_pdf_file(_local_e2_pdf(row["doi"]))
+            except ValueError:
+                paper["path_unavailable"] = True
+        papers.append(paper)
+    return templates.TemplateResponse(request, "e2_failures.html", {
+        "papers": papers,
+        "search": search,
+        "page": page,
+        "total": total,
+        "pages": max(1, (total + E2_PAGE_SIZE - 1) // E2_PAGE_SIZE),
+        "upload_limit_mib": PDF_UPLOAD_LIMIT // (1024 * 1024),
+    })
+
+
+def _queue_e2_pdf(paper_id, upload):
+    """Install a complete PDF and commit the guarded E2 state transition."""
+    with DatabaseClient(DB_PATH) as db:
+        _ensure_database_initialized(db)
+        row = db.conn.execute(
+            "SELECT doi FROM papers WHERE id = ?", (paper_id,),
+        ).fetchone()
+        if row is None:
+            raise HTTPException(404, "missing")
+        try:
+            path = _local_e2_pdf(row["doi"])
+        except ValueError as error:
+            raise HTTPException(409, "unavailable") from error
+        with db.conn:
+            if not db.reset_mineru_parse(
+                row["doi"], recovery_only=True, imported_pdf=upload is not None,
+            ):
+                raise HTTPException(409, "unavailable")
+            if upload is None:
+                if not is_valid_pdf_file(path):
+                    raise HTTPException(409, "no_local_pdf")
+                return
+            if is_valid_pdf_file(path) or not store_pdf_if_missing(path, upload):
+                raise HTTPException(409, "local_pdf_exists")
+
+
+@app.post("/api/e2-failures/{paper_id}/pdf")
+async def upload_e2_pdf(request: Request, paper_id: int, reuse: bool = False):
+    """Queue a browser-uploaded or previously downloaded PDF for Phase E2.
+
+    Parameters
+    ----------
+    request : Request
+        The raw PDF upload request, with media type application/pdf.
+    paper_id : int
+        Database identifier of the failed paper.
+    reuse : bool, optional
+        Submit the existing local PDF for parsing again.
+    """
+    # application/pdf is not a CORS-safelisted request content type.
+    if request.headers.get("content-type") != "application/pdf":
+        raise HTTPException(415, "invalid_pdf")
+    if reuse:
+        await run_in_threadpool(_queue_e2_pdf, paper_id, None)
+    else:
+        with SpooledTemporaryFile(max_size=1024 * 1024) as upload:
+            size = 0
+            async for chunk in request.stream():
+                size += len(chunk)
+                if size > PDF_UPLOAD_LIMIT:
+                    raise HTTPException(413, "too_large")
+                await run_in_threadpool(upload.write, chunk)
+            upload.seek(0)
+            if upload.read(5) != b"%PDF-":
+                raise HTTPException(422, "invalid_pdf")
+            upload.seek(0)
+            await run_in_threadpool(_queue_e2_pdf, paper_id, upload)
+    return {"ok": True}
 
 
 # ── Manual relevance review ──────────────────────────────────────────────────

@@ -28,6 +28,7 @@ sys.path.insert(0, str(PROJECT_ROOT))
 
 from config import DB_PATH, MINERU_OUTPUT_DIR
 from db.database import DatabaseClient
+from local_pdf import pdf_directory_name as compute_safe_doi
 
 
 def validate_pdf(file_path: Path) -> None:
@@ -57,25 +58,6 @@ def validate_pdf(file_path: Path) -> None:
             file=sys.stderr,
         )
         sys.exit(2)
-
-
-def compute_safe_doi(doi: str) -> str:
-    """计算安全的目录名称。
-
-    将 DOI 中的 ``/``、``\\`` 和 ``..`` 替换为 ``_``，
-    与 ``src/pipeline/phase_e2.py`` 中的规则完全一致。
-
-    Parameters
-    ----------
-    doi : str
-        论文 DOI。
-
-    Returns
-    -------
-    str
-        安全的目录名，可用于文件系统路径。
-    """
-    return doi.replace("/", "_").replace("\\", "_").replace("..", "_")
 
 
 def copy_pdf(source: Path, dest_dir: Path) -> Path:
@@ -124,6 +106,7 @@ def reset_mineru_status(doi: str) -> int:
         DOI 在数据库中不存在时 exit code 3。
     """
     with DatabaseClient(DB_PATH) as db:
+        db.init_db_papers()
         if not db.paper_doi_exists(doi):
             print(
                 f"警告: DOI '{doi}' 在数据库中不存在。\n"
@@ -133,15 +116,9 @@ def reset_mineru_status(doi: str) -> int:
             )
             sys.exit(3)
 
-        cur = db.conn.execute(
-            "UPDATE papers SET mineru_parse_status = ?,"
-            " mineru_parse_error = NULL,"
-            " mineru_parse_date = NULL"
-            " WHERE doi = ?",
-            ('pending', doi),
-        )
+        rowcount = db.reset_mineru_parse(doi, imported_pdf=True)
         db.conn.commit()
-        return cur.rowcount
+        return rowcount
 
 
 def main():

@@ -48,9 +48,9 @@ def test_main_persists_pending_status_after_copying_pdf(tmp_path, monkeypatch, c
 
     with sqlite3.connect(database_path) as connection:
         row = connection.execute(
-            "SELECT mineru_parse_status, mineru_parse_error, mineru_parse_date "
+            "SELECT mineru_parse_status, mineru_parse_error, mineru_parse_date, mineru_pdf_manual "
             "FROM papers WHERE doi = ?",
             ("10.1103/test-local-import",),
         ).fetchone()
 
-    assert row == ("pending", None, None)
+    assert row == ("pending", None, None, 1)

@@ -1,0 +1,108 @@
+{% extends "base.html" %}
+{% block title %}Phase E2 失败{% endblock %}
+{% block content %}
+<header class="page-header">
+  <div>
+    <h2>Phase E2 失败</h2>
+    <p class="page-intro">打开论文来源手动下载 PDF，再上传到解析队列。已有 PDF 可以直接重试解析。</p>
+  </div>
+</header>
+
+<form class="review-filters" method="get" action="/e2-failures">
+  <label class="review-search">标题或 DOI
+    <input type="search" name="search" value="{{ search }}" maxlength="300">
+  </label>
+  <button class="btn btn-primary" type="submit">搜索</button>
+  {% if search %}<a class="btn btn-link" href="/e2-failures">清空搜索</a>{% endif %}
+</form>
+
+{% if papers %}
+<p class="text-muted e2-queue-note">共 {{ total }} 篇 · 单篇 PDF 上限 {{ upload_limit_mib }} MiB</p>
+<table class="review-table e2-table">
+  <thead>
+    <tr>
+      <th scope="col">论文</th>
+      <th scope="col">失败信息</th>
+      <th scope="col">处理</th>
+    </tr>
+  </thead>
+  <tbody>
+  {% for paper in papers %}
+    <tr>
+      <td class="review-title-cell" data-label="论文">
+        <strong>{{ paper.title or '无标题' }}</strong>
+        {% if paper.journal or paper.publisher %}
+        <div class="text-muted">{{ paper.journal or paper.publisher }}</div>
+        {% endif %}
+        <small>{{ paper.doi }}</small>
+        <div class="e2-links">
+          {% if paper.page_url %}<a href="{{ paper.page_url }}" target="_blank" rel="noopener noreferrer">出版社页面</a>{% endif %}
+          {% if paper.pdf_url %}<a href="{{ paper.pdf_url }}" target="_blank" rel="noopener noreferrer">PDF 链接</a>{% endif %}
+          <a href="{{ paper.doi_url }}" target="_blank" rel="noopener noreferrer">DOI</a>
+          <a href="/source-errors?phase=E2&amp;doi={{ paper.doi | urlencode }}">抓取记录</a>
+        </div>
+        {% if paper.open_locations %}
+        <details>
+          <summary>开放获取候选</summary>
+          <ul>
+            {% for location in paper.open_locations %}
+            <li><a href="{{ location.url }}" target="_blank" rel="noopener noreferrer">
+              {{ {'publishedVersion': '正式版', 'acceptedVersion': '作者终稿',
+                  'submittedVersion': '预印本'}.get(location.version, '版本未知') }} · {{ location.host }}
+            </a></li>
+            {% endfor %}
+          </ul>
+        </details>
+        {% endif %}
+      </td>
+      <td data-label="失败信息">
+        <div>
+          {% if paper.mineru_parse_status == 'failed' %}
+          <span class="badge badge-failed">失败</span>
+          {% else %}
+          <span class="badge badge-warning">上次失败</span>
+          {% endif %}
+          {% if paper.mineru_parse_date %}
+          <span class="text-muted">{{ paper.mineru_parse_date[:16] }}</span>
+          {% endif %}
+          <p class="e2-error">{{ paper.mineru_parse_error or '未记录失败原因' }}</p>
+        </div>
+      </td>
+      <td data-label="处理">
+        {% if paper.path_unavailable %}
+        <span class="text-muted">本地 PDF 目录不可用</span>
+        {% elif paper.eligible %}
+        <form class="e2-upload" data-e2-upload
+              data-endpoint="/api/e2-failures/{{ paper.id }}/pdf{% if paper.local_pdf %}?reuse=true{% endif %}"
+              data-limit="{{ upload_limit_mib * 1024 * 1024 }}">
+          {% if paper.local_pdf %}
+          <span class="text-muted">已有本地 PDF</span>
+          <button type="submit" class="btn btn-secondary">重试解析</button>
+          {% else %}
+          <label class="form-label">选择论文 PDF
+            <input type="file" accept="application/pdf,.pdf" required>
+          </label>
+          <button type="submit" class="btn btn-primary">上传 PDF</button>
+          {% endif %}
+          <p class="text-muted" role="status" aria-live="polite" hidden></p>
+        </form>
+        {% else %}
+        <span class="text-muted">未满足当前 E2 初筛条件</span>
+        {% endif %}
+      </td>
+    </tr>
+  {% endfor %}
+  </tbody>
+</table>
+{% if pages > 1 %}
+<nav class="review-pagination" aria-label="失败清单分页">
+  {% if page > 1 %}<a class="btn btn-secondary" href="{{ request.url.include_query_params(page=page - 1) }}">上一页</a>{% endif %}
+  <span>第 {{ page }} / {{ pages }} 页</span>
+  {% if page < pages %}<a class="btn btn-secondary" href="{{ request.url.include_query_params(page=page + 1) }}">下一页</a>{% endif %}
+</nav>
+{% endif %}
+{% else %}
+<div class="alert alert-info">{% if search %}没有匹配的 E2 失败条目。{% else %}没有待处理的 E2 失败条目。{% endif %}</div>
+{% endif %}
+<script src="/static/js/e2-failures.js" defer></script>
+{% endblock %}
