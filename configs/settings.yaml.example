@@ -171,18 +171,6 @@ pipeline:
 # Source access 参数（访问出版商及其他论文来源站点的策略）
 # ---------------------------------------------------------------------------
 source_access:
-  # Public APS abstracts only; Optica keeps its existing explicit route.
-  phase_c_pool:
-    enabled: false
-    publishers: [aps]
-    node_file: /etc/mihomo/providers/MESL.yaml
-    mihomo: /usr/local/bin/mihomo
-    port: 17890
-    controller_port: 19090
-    max_nodes_per_paper: 2
-    node_budget_seconds: 80
-    network_cooldown_seconds: 900
-    challenge_cooldown_seconds: 86400
   # Phase C/E2 的浏览器后端。主后端启动或单篇任务失败时可回退一次。
   browser:
     primary: camoufox
@@ -192,8 +180,10 @@ source_access:
   # 同来源内页面间随机延迟范围 (秒)
   page_delay_min: 3
   page_delay_max: 5
-  # 单篇访问预算含导航、重试和冷却；不强制中断浏览器启动/清理
-  paper_budget_seconds: 180
+  # 各次尝试的独立预算（秒）
+  phase_c_attempt_budget_seconds: 60
+  phase_e2_page_attempt_budget_seconds: 90
+  phase_e2_download_attempt_budget_seconds: 120
   # 辅助预热总预算和单次导航上限（秒）
   prewarm_budget_seconds: 30
   navigation_timeout_seconds: 30
@@ -210,8 +200,8 @@ source_access:
     optica:
       server: "http://proxy.example.com:8080"
 
-  # 所有常规重试失败后，使用该代理新建浏览器上下文再尝试一次。
-  # 留空表示关闭；仅在 Phase C 常规重试耗尽后作为末级 fallback。
+  # 无专属路由的来源在 C 直连失败后可使用此代理。
+  # E2 的出版社 PDF 使用对应来源的主路由，开放候选使用独立 HTTP 传输。
   fallback_proxy_url: ""
 
   # Bot Manager/验证码失败的自动重试策略；达到次数后隔离，日常任务不再重试。

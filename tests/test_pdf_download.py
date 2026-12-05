@@ -270,6 +270,109 @@ class TestOnPagePdfLinkGating:
         assert captured["pdf_url"] == link_url
 
 
+@pytest.mark.parametrize("signal", ["article_url", "pdf_url", "html_marker"])
+def test_accepted_preflight_records_trigger_and_resets(tmp_path, signal):
+    """Keep accepted signals local to the candidate that triggered them."""
+    scraper = _make_scraper(APSScraper, tmp_path)
+    page = scraper.page = _mock_page()
+    page.evaluate.side_effect = [None, "test-ua"]
+    page.url = "https://publisher.test/article?session=secret"
+    page.content.return_value = "<html>Article</html>"
+    pdf_url = "https://publisher.test/paper.pdf?token=secret#viewer"
+    if signal == "article_url":
+        page.url = "https://publisher.test/accepted/article"
+    elif signal == "pdf_url":
+        pdf_url = "https://publisher.test/accepted/paper.pdf"
+    else:
+        page.content.return_value = (
+            '<ul class="flex justify-start"><li class="article-feature-tag">Open Access</li>'
+            '<li class="article-feature-tag"> Accepted <span>Paper</span></li></ul>'
+        )
+
+    transport = scraper._http_get_with_cookies = MagicMock(return_value=PDF_BYTES)
+    with pytest.raises(RuntimeError, match="not_yet_published"):
+        scraper.download_pdf(pdf_url, page_url="https://publisher.test/article")
+    details = scraper.last_download_diagnostics["preflight"]
+    assert details["accepted_signals"] == [signal]
+    assert details["pdf_request_sent"] is False
+    assert "secret" not in str(details)
+    transport.assert_not_called()
+
+    page.url = "https://publisher.test/next"
+    assert scraper.download_pdf("https://publisher.test/next.pdf") == PDF_BYTES
+    assert "accepted_signals" not in scraper.last_download_diagnostics["preflight"]
+
+
+def test_aps_accepted_papers_filter_does_not_block_pdf(tmp_path):
+    """Ignore the site-wide filter label on a published APS article."""
+    scraper = _make_scraper(APSScraper, tmp_path)
+    pdf_url = "https://journals.aps.org/prl/pdf/10.1103/w5l7-jc9r"
+    page = scraper.page = _mock_page(link_extract_result=pdf_url)
+    page.url = "https://journals.aps.org/prl/abstract/10.1103/w5l7-jc9r"
+    page.content.return_value = (
+        '<dialog aria-label="Accepted Papers Filter Modal" '
+        'id="accepted-papers-filter-dialog">Accepted Papers</dialog>'
+    )
+    transport = scraper._http_get_with_cookies = MagicMock(return_value=PDF_BYTES)
+
+    assert scraper.download_pdf(
+        "http://link.aps.org/pdf/10.1103/w5l7-jc9r", page_url=page.url,
+    ) == PDF_BYTES
+    assert transport.call_args.args[0] == pdf_url
+    assert "accepted_signals" not in scraper.last_download_diagnostics["preflight"]
+
+
+def test_pdf_prewarm_timeout_records_unfinished_resources(tmp_path):
+    """Distinguish a loaded main document from blocked subresources."""
+    scraper = _make_scraper(BasePublisherScraper, tmp_path)
+    page = scraper.page = _mock_page()
+    page.url = "https://publisher.test/article?session=secret"
+    page.locator.return_value.evaluate.return_value = "loading"
+    handlers = {}
+    page.on.side_effect = handlers.__setitem__
+
+    def remove(name, handler):
+        assert handlers.pop(name) is handler
+
+    page.remove_listener.side_effect = remove
+
+    def navigate(*args, **kwargs):
+        document = MagicMock()
+        document.is_navigation_request.return_value = True
+        document.frame = page.main_frame
+        handlers["response"](SimpleNamespace(request=document, status=200))
+        for host, kind, failed in [
+            ("fonts.example", "stylesheet", False),
+            ("scripts.example", "script", True),
+        ]:
+            request = MagicMock(url=f"https://{host}/asset?secret=1", resource_type=kind)
+            request.is_navigation_request.return_value = False
+            handlers["request"](request)
+            if failed:
+                handlers["requestfailed"](request)
+        raise TimeoutError("navigation timed out")
+
+    page.goto.side_effect = navigate
+
+    def download(*args, **kwargs):
+        scraper._mark_pdf_request()
+        scraper._record_pdf_transport(http_status=200)
+        return PDF_BYTES
+
+    scraper._http_get_with_cookies = download
+    assert scraper.download_pdf("https://publisher.test/paper.pdf", page_url=page.url)
+    details = scraper.last_download_diagnostics["preflight"]
+    navigation = details["navigation_timeout"]
+    assert navigation["document_http_status"] == 200
+    assert navigation["ready_state"] == "loading"
+    assert navigation["wait_stage"] == "domcontentloaded"
+    assert navigation["pending"] == [{"host": "fonts.example", "type": "stylesheet", "count": 1}]
+    assert navigation["failed"] == [{"host": "scripts.example", "type": "script", "count": 1}]
+    assert details["pdf_request_sent"] is True
+    assert "secret" not in str(details)
+    assert not handlers
+
+
 class TestHttpGetWithCookies:
     def test_skips_cookie_without_domain(self, tmp_path, monkeypatch):
         """domain 为空的 cookie 应被跳过，避免 requests 收到无效 domain（风险点 3）。"""
@@ -403,8 +506,12 @@ def test_http_200_captcha_is_rejected_with_response_evidence(
         session.get.return_value = response
         monkeypatch.setattr("sources.publisher.py_requests.Session", lambda: session)
     else:
+        session = MagicMock()
+        session.__enter__.return_value = session
+        session.get.return_value = response
         monkeypatch.setitem(sys.modules, "curl_cffi", SimpleNamespace(
-            requests=SimpleNamespace(get=lambda *args, **kwargs: response),
+            CurlOpt=SimpleNamespace(PROXY=1, NOPROXY=2),
+            requests=SimpleNamespace(Session=lambda **kwargs: session),
         ))
 
     with caplog.at_level(logging.INFO, logger="sources.publisher"):
@@ -510,7 +617,9 @@ def test_chromium_viewer_fetch_requires_success_and_pdf_bytes(
     assert 0 < page.evaluate.call_args.args[1]["timeoutMs"] <= 30000
     assert page.evaluate.call_args.args[1]["url"] == pdf_url
     page.wait_for_event.assert_not_called()
-    page.remove_listener.assert_called_once()
+    assert [call.args[0] for call in page.remove_listener.call_args_list] == [
+        "response", "download",
+    ]
 
 
 def test_browser_pdf_content_type_does_not_accept_captcha_bytes(tmp_path):
@@ -527,7 +636,9 @@ def test_browser_pdf_content_type_does_not_accept_captcha_bytes(tmp_path):
     assert scraper._browser_nav_download("https://publisher.test/pdf") is None
     assert "Radware" in scraper.html
     page.wait_for_event.assert_not_called()
-    page.remove_listener.assert_called_once()
+    assert [call.args[0] for call in page.remove_listener.call_args_list] == [
+        "response", "download",
+    ]
 
 
 @pytest.mark.parametrize("builtin_viewer", [True, False])

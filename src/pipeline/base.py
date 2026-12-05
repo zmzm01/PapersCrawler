@@ -24,8 +24,7 @@ SCRAPER_MAP = {
     "aip":       (AIPScraper, BROWSER_SESSION_DIR / "aip",       None),
     "iop":       (IOPScraper, BROWSER_SESSION_DIR / "iop",       None),
     "cambridge": (CambridgeScraper, BROWSER_SESSION_DIR / "cambridge", None),
-    "optica":    (OpticaScraper, BROWSER_SESSION_DIR / "optica",
-                  CFG.PUBLISHER_PROXY.get("optica")),
+    "optica":    (OpticaScraper, BROWSER_SESSION_DIR / "optica", None),
 }
 
 
@@ -39,7 +38,14 @@ def record_browser_event(db, *args, **kwargs):
             logger.warning("Could not record browser backend event: %s", error)
 
 
-def create_scraper(publisher, proxy_override=None, browser_backend=None):
+def source_proxy(publisher):
+    """Return the current explicit route for a source."""
+    configured = SCRAPER_MAP.get(publisher, (None, None, None))[2]
+    return CFG.PUBLISHER_PROXY.get(publisher, configured)
+
+
+def create_scraper(publisher, proxy_override=None, browser_backend=None,
+                   launch_options=None, profile=None):
     """Create and initialize a scraper instance for the given publisher.
 
     Parameters
@@ -51,6 +57,11 @@ def create_scraper(publisher, proxy_override=None, browser_backend=None):
         precedence over the publisher's normal proxy configuration.
     browser_backend : str, optional
         Explicit browser backend. Defaults to the configured primary backend.
+
+    launch_options : dict, optional
+        Browser launch settings for the current attempt.
+    profile : str, optional
+        Isolated child profile for the attempt.
 
     Returns
     -------
@@ -65,15 +76,27 @@ def create_scraper(publisher, proxy_override=None, browser_backend=None):
     config = SCRAPER_MAP.get(publisher)
     if not config:
         raise ValueError(f"No scraper config for publisher: {publisher}")
-    scraper_class, user_data_dir, proxy = config
+    scraper_class, user_data_dir, _ = config
+    proxy = source_proxy(publisher)
+    if profile:
+        user_data_dir /= profile
     if proxy_override is not None:
         proxy = proxy_override
     os.makedirs(user_data_dir, exist_ok=True)
     scraper = scraper_class(user_data_dir)
-    if browser_backend is None:
-        scraper.start_browser(proxy)
-    else:
-        scraper.start_browser(proxy, backend=browser_backend)
+    if launch_options is not None:
+        scraper.browser_launch_options = launch_options
+    try:
+        if browser_backend is None:
+            scraper.start_browser(proxy)
+        else:
+            scraper.start_browser(proxy, backend=browser_backend)
+    except Exception:
+        try:
+            scraper.close()
+        except Exception:
+            logger.debug("Failed to clean up scraper launch", exc_info=True)
+        raise
     return scraper
 
 

@@ -397,7 +397,7 @@ def test_phase_c_uses_configured_proxy_after_normal_retry(monkeypatch):
             if self.fallback:
                 self.html = "<title>Valid article</title>"
             else:
-                self.html = "<title>Radware Bot Manager Captcha</title>"
+                raise ConnectionError("route unavailable")
 
         def parse_page(self):
             if self.fallback:
@@ -445,7 +445,7 @@ def test_phase_c_uses_configured_proxy_after_normal_retry(monkeypatch):
     created_proxies = []
     scrapers = []
 
-    def fake_create_scraper(publisher, proxy_override=None):
+    def fake_create_scraper(publisher, proxy_override=None, **kwargs):
         created_proxies.append(proxy_override)
         scraper = FakeScraper(fallback=proxy_override is not None)
         scrapers.append(scraper)
@@ -480,7 +480,6 @@ def test_phase_c_uses_configured_proxy_after_normal_retry(monkeypatch):
     assert created_proxies == [
         None,
         {"server": "http://127.0.0.1:7890"},
-        None,
     ]
     assert len(database.updated) == 1
     assert database.updated[0][0] == "10.0000/fallback"

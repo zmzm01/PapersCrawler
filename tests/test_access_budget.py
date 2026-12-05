@@ -7,6 +7,7 @@ import pytest
 
 from common import Paper
 from config import CFG
+import pipeline.access as access
 import pipeline.phase_c as phase_c
 import sources.publisher as publisher
 
@@ -22,6 +23,7 @@ def clock(monkeypatch):
     fake = SimpleNamespace(monotonic=lambda: elapsed[0], sleep=sleep)
     monkeypatch.setattr(publisher, "time", fake)
     monkeypatch.setattr(phase_c, "time", fake)
+    monkeypatch.setattr(access, "time", fake)
     return elapsed, sleep
 
 
@@ -87,98 +89,73 @@ def test_challenge_reload_wait_is_bounded(tmp_path, monkeypatch, clock):
     scraper.page.reload.assert_called_once()
 
 
-def test_phase_c_stops_fallback_after_budget_and_keeps_cooldown(monkeypatch, clock, caplog):
-    """Budget exhaustion stops backend retries and retains bot cooldown."""
+def test_phase_c_stops_after_explicit_challenge(monkeypatch, clock):
+    """A challenge must not be replayed through another route."""
     elapsed, sleep = clock
-    scraper = Mock()
-    scraper.browser_backend = "camoufox"
-    scraper.is_fallback_backend = False
-    scraper.html = "<title>Just a moment...</title> cf-ray"
-    scraper.parse_page.return_value = Paper()
-    scraper.fetch_page.side_effect = lambda *_args, **_kwargs: sleep(10)
-    factory = Mock(return_value=scraper)
+    launches = []
+    budget = 60
+
+    def factory(publisher_key, **kwargs):
+        launches.append((publisher_key, kwargs["browser_backend"], kwargs["proxy_override"]))
+        scraper = Mock(html="<title>Just a moment...</title>")
+        scraper.fetch_page.side_effect = lambda *_args, **_kwargs: fail(scraper)
+        return scraper
+
+    def fail(scraper):
+        assert scraper._paper_deadline - elapsed[0] == budget
+        sleep(budget)
+        raise publisher.AccessBudgetExceeded("Publisher article page access", budget)
+
     db = Mock()
-    db.get_papers_by_status.return_value = []
     db.get_pending_publisher_papers.return_value = [{
-        "doi": "10/test", "page_url": "https://example.test",
-        "title": "research", "publisher": "fake",
+        "doi": "10/test", "page_url": "https://example.test/10/test",
+        "title": "research",
     }]
+    db.get_papers_by_status_and_publisher.return_value = []
     db.record_publisher_page_failure.return_value = 1
     monkeypatch.setattr(phase_c, "create_scraper", factory)
-    monkeypatch.setattr(phase_c, "SCRAPER_MAP", {"fake": (None, None, None)})
-    monkeypatch.setattr(CFG, "SKIP_PHASE_C", False)
-    monkeypatch.setattr(CFG, "MAX_PAPERS_PER_PHASE", 0)
-    monkeypatch.setattr(CFG, "PREFETCH_NON_RESEARCH", False)
-    monkeypatch.setattr(CFG, "POSTFETCH_NON_RESEARCH", False)
-    monkeypatch.setattr(CFG, "PUBLISHER_PAPER_BUDGET_SECONDS", 10)
-    monkeypatch.setattr(CFG, "BROWSER_FALLBACK_ON_TASK_FAILURE", True)
-    monkeypatch.setattr(CFG, "BROWSER_FALLBACK_BACKEND", "cloakbrowser")
-    monkeypatch.setattr(CFG, "PUBLISHER_FALLBACK_PROXY_URL", "http://fallback")
-    monkeypatch.setattr(CFG, "PUBLISHER_MAX_CONSECUTIVE_FAILURES", 1)
-    phase_c.phase_c_publisher(db, [{"publisher": "fake", "enabled": True}])
-    factory.assert_called_once()
-    scraper.fetch_page.assert_called_once()
+    for setting, value in {
+        "SKIP_PHASE_C": False, "MAX_PAPERS_PER_PHASE": 0,
+        "PHASE_C_ATTEMPT_BUDGET_SECONDS": budget,
+        "BROWSER_PRIMARY_BACKEND": "camoufox",
+        "BROWSER_FALLBACK_BACKEND": "cloakbrowser",
+        "BROWSER_FALLBACK_ON_TASK_FAILURE": True,
+        "PUBLISHER_FALLBACK_PROXY_URL": "http://fallback",
+        "PUBLISHER_PROXY": {}, "PREFETCH_NON_RESEARCH": False,
+        "PUBLISHER_PAGE_DELAY_MIN": 0, "PUBLISHER_PAGE_DELAY_MAX": 0,
+    }.items():
+        monkeypatch.setattr(CFG, setting, value)
+    phase_c.phase_c_publisher(db, [{"publisher": "aps", "enabled": True}])
+    assert launches == [("aps", "camoufox", None)]
     failure = db.record_publisher_page_failure.call_args
     assert failure.kwargs["failure_kind"] == "bot_block"
     assert failure.kwargs["retry_after"] is not None
-    assert "page access (per-paper) timed out (time limit: 10 s)" in failure.args[1]
-    assert "for this run after 1 consecutive article page failures" in caplog.text
 
 
-@pytest.mark.parametrize("fallback_kind", ["proxy", "backend", "none"])
-def test_phase_c_skips_unaffordable_cooldown(monkeypatch, clock, fallback_kind):
-    """Two slow attempts must leave the remaining budget for recovery."""
+@pytest.mark.parametrize("ready_at", [0, 4, 12])
+def test_article_readiness_polls_after_commit(tmp_path, clock, ready_at):
+    """A committed article can become ready before all scripts load."""
     elapsed, sleep = clock
-    primary = Mock(browser_backend="camoufox", is_fallback_backend=False)
-    primary.html = ""
-    primary.parse_page.return_value = Paper(title="ok", abstract="abstract")
-    fallback = Mock(browser_backend="cloakbrowser", is_fallback_backend=False)
-    fallback.html = ""
-    fallback.parse_page.return_value = Paper(title="recovered", abstract="abstract")
-    attempts = []
-
-    def fetch(url, **kwargs):
-        attempts.append(url)
-        if url.endswith("second"):
-            sleep(63)
-            raise publisher.PageParseError("navigation timeout")
-
-    primary.fetch_page.side_effect = fetch
-    fallback.fetch_page.side_effect = lambda *args, **kwargs: sleep(10)
-    factory = Mock(side_effect=[primary, fallback, primary])
-    db = Mock()
-    db.get_papers_by_status.return_value = []
-    db.get_pending_publisher_papers.return_value = [
-        {"doi": f"10/{name}", "page_url": f"https://example.test/{name}",
-         "title": "research", "publisher": "fake"}
-        for name in ("first", "second")
-    ]
-    monkeypatch.setattr(phase_c, "create_scraper", factory)
-    monkeypatch.setattr(phase_c, "SCRAPER_MAP", {"fake": (None, None, None)})
-    for setting, value in {
-        "SKIP_PHASE_C": False, "MAX_PAPERS_PER_PHASE": 0,
-        "PREFETCH_NON_RESEARCH": False, "POSTFETCH_NON_RESEARCH": False,
-        "PUBLISHER_PAPER_BUDGET_SECONDS": 180,
-        "PUBLISHER_PREWARM_BUDGET_SECONDS": 30,
-        "BROWSER_FALLBACK_ON_TASK_FAILURE": fallback_kind == "backend",
-        "BROWSER_FALLBACK_BACKEND": "cloakbrowser",
-        "PUBLISHER_FALLBACK_PROXY_URL": "http://fallback" if fallback_kind == "proxy" else "",
-        "PUBLISHER_PAGE_DELAY_MIN": 0, "PUBLISHER_PAGE_DELAY_MAX": 0,
-        "PUBLISHER_MAX_CONSECUTIVE_FAILURES": 3,
-    }.items():
-        monkeypatch.setattr(CFG, setting, value)
-    monkeypatch.setattr(phase_c.random, "uniform", lambda low, high: low)
-    phase_c.phase_c_publisher(db, [{"publisher": "fake", "enabled": True}])
-    assert len(attempts) == 3  # first paper + two actual second-paper attempts
-    if fallback_kind == "none":
-        factory.assert_called_once()
-        assert "navigation timeout" in str(db.record_publisher_page_failure.call_args)
-    else:
-        fallback.fetch_page.assert_called_once()
-        fallback.prewarm.assert_not_called()
-        assert db.update_publisher_page.call_count == 2
-        db.record_publisher_page_failure.assert_not_called()
-    assert elapsed[0] < 180
+    scraper = publisher.BasePublisherScraper(tmp_path)
+    scraper.page = Mock()
+    scraper.page.url = "https://example.test/10/test"
+    scraper.page.goto.return_value = None
+    scraper.page.reload.return_value = None
+    scraper.page.wait_for_timeout.side_effect = lambda delay: sleep(delay / 1000)
+    scraper.page.content.side_effect = lambda: (
+        "<title>Loading article</title>" if elapsed[0] < ready_at else "<title>Article</title>"
+    )
+    scraper.page.title.side_effect = lambda: "Loading article" if elapsed[0] < ready_at else "Article"
+    scraper.parse_page = lambda: (
+        Paper() if elapsed[0] < ready_at else Paper(doi="10/test", title="Article", abstract="Ready")
+    )
+    parsed = access.fetch_article(
+        scraper, scraper.page.url, "10/test", 30, 30, need_abstract=True,
+    )
+    assert parsed.abstract == "Ready"
+    assert elapsed[0] == ready_at
+    scraper.page.reload.assert_not_called()
+    assert scraper.page.goto.call_args.kwargs["wait_until"] == "commit"
 
 
 @pytest.mark.parametrize("navigated", [False, True])
@@ -212,3 +189,29 @@ def test_failed_navigation_does_not_reuse_previous_html(tmp_path, monkeypatch, c
     else:
         assert scraper.html == ""
         assert not snapshots
+
+
+def test_publisher_429_pauses_other_routes_and_runs(tmp_path):
+    """A real 429 persists a source-wide hold and unrelated sources can proceed."""
+    from db.database import DatabaseClient
+
+    class Response:
+        status = 429
+        headers = {"retry-after": "90"}
+
+    scraper = publisher.BasePublisherScraper(tmp_path)
+    scraper.page = Mock()
+    scraper.page.goto.return_value = Response()
+    with pytest.raises(publisher.SourceRateLimited) as failure:
+        access.fetch_article(scraper, "https://example.test/10/test", "10/test",
+                             access.time.monotonic() + 30, 30)
+    scraper.page.reload.assert_not_called()
+    scraper.page.content.assert_not_called()
+
+    path = tmp_path / "papers.db"
+    with DatabaseClient(path) as db:
+        db.init_db_papers()
+        access.pause_publisher(db, "aps", failure.value.seconds)
+    with DatabaseClient(path) as db:
+        assert access.publisher_paused(db, "aps")
+        assert not access.publisher_paused(db, "optica")

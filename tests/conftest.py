@@ -24,3 +24,4 @@ def disable_production_proxy_pool(monkeypatch):
     """Keep offline tests independent of the machine's live proxy pool."""
     from config import CFG
     monkeypatch.setattr(CFG, "PHASE_C_POOL", {"enabled": False})
+    monkeypatch.setattr(CFG, "OPENALEX_ENABLED", False)

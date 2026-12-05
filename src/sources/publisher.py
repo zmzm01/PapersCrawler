@@ -46,9 +46,11 @@ import json
 import time
 import logging
 import shutil
+from collections import Counter
 from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
+from types import SimpleNamespace
 from urllib.parse import quote, urljoin, urlsplit, urlunsplit
 
 import requests as py_requests
@@ -57,6 +59,127 @@ from browser_backend import launch_browser_backend
 
 from common import Paper, clean_extracted_text
 from config import RAW_PAGE_DIR, CFG
+from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
+from sources.response_evidence import response_evidence
+from sources.retry import retry_after_seconds
+
+
+def _diagnostic_url(url):
+    if not isinstance(url, str) or not url:
+        return None
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return None
+    return urlunsplit((parts.scheme, parts.netloc.rsplit("@", 1)[-1],
+                       parts.path, "", ""))
+
+
+def _has_aps_accepted_badge(selector):
+    badges = selector.css("ul.flex.justify-start li.article-feature-tag")
+    return any(
+        " ".join(badge.xpath("string(.)").get(default="").split()).casefold()
+        == "accepted paper"
+        for badge in badges
+    )
+
+
+@contextmanager
+def _observe_main_response(page, update):
+    def responded(response):
+        try:
+            request = response.request
+            if request.is_navigation_request() and request.frame == page.main_frame:
+                fields = response_evidence(response)
+                if fields:
+                    update(fields)
+        except Exception:
+            # A redirect can invalidate the frame before Playwright reports it.
+            return
+
+    subscribe = getattr(page, "on", None)
+    subscribed = False
+    try:
+        if callable(subscribe):
+            subscribe("response", responded)
+            subscribed = True
+    except Exception:
+        logging.getLogger(__name__).debug("Could not observe source response", exc_info=True)
+    try:
+        yield
+    finally:
+        if subscribed:
+            try:
+                page.remove_listener("response", responded)
+            except Exception:
+                logging.getLogger(__name__).debug("Could not remove response observer", exc_info=True)
+
+
+@contextmanager
+def _observe_pdf_prewarm(page):
+    started = time.monotonic()
+    pending = {}
+    failures = Counter()
+    document = {}
+
+    def group(request):
+        return (urlsplit(_diagnostic_url(request.url) or "").hostname or "",
+                request.resource_type)
+
+    def requested(request):
+        if not request.is_navigation_request():
+            pending[request] = group(request)
+
+    def finished(request):
+        pending.pop(request, None)
+
+    def failed(request):
+        resource = pending.pop(request, None)
+        if resource is not None:
+            failures[resource] += 1
+
+    def responded(response):
+        request = response.request
+        try:
+            if request.is_navigation_request() and request.frame == page.main_frame:
+                document.update(
+                    document_http_status=response.status,
+                    document_response_ms=round((time.monotonic() - started) * 1000),
+                )
+        except Exception:
+            # Playwright can report a navigation before its frame exists.
+            pass
+
+    def snapshot():
+        # Copy request counts before querying the browser, which can dispatch
+        # further network events while evaluating the ready state.
+        result = dict(document)
+        for key, counts in (("pending", Counter(pending.values())),
+                            ("failed", failures)):
+            result[key] = [
+                {"host": host, "type": kind, "count": count}
+                for (host, kind), count in counts.most_common(10)
+            ]
+        result["page_url"] = _diagnostic_url(page.url)
+        try:
+            result["ready_state"] = page.locator(":root").evaluate(
+                "() => document.readyState", timeout=250,
+            )
+        except Exception:
+            result["ready_state"] = None
+        return result
+
+    handlers = (("request", requested), ("requestfinished", finished),
+                ("requestfailed", failed), ("response", responded))
+    registered = []
+    try:
+        for name, handler in handlers:
+            page.on(name, handler)
+            registered.append((name, handler))
+        yield snapshot
+    finally:
+        for name, handler in registered:
+            page.remove_listener(name, handler)
 
 
 # ──────────────────────────────────────────────────────────
@@ -75,6 +198,54 @@ class AccessBudgetExceeded(TimeoutError):
 
     def __init__(self, operation: str, seconds: int):
         super().__init__(f"{operation} timed out (time limit: {seconds} s)")
+
+
+class SourceRateLimited(RuntimeError):
+    """A publisher responded with HTTP 429 and an optional Retry-After."""
+
+    def __init__(self, retry_after):
+        super().__init__("Publisher HTTP 429")
+        seconds = retry_after_seconds(retry_after)
+        self.seconds = max(1, seconds) if seconds is not None else 3600
+
+
+class PublisherBotBlock(RuntimeError):
+    """A publisher returned a human verification or access block page."""
+
+
+class SourceAccessDenied(RuntimeError):
+    """A source denied access or required a login."""
+
+
+def _check_rate_limit(response):
+    """Propagate an explicit 429 before other network fallbacks run."""
+    if response is None:
+        return
+    status = getattr(response, "status", getattr(response, "status_code", None))
+    if status == 429:
+        headers = getattr(response, "headers", {}) or {}
+        raise SourceRateLimited(headers.get("retry-after") or headers.get("Retry-After"))
+
+
+def check_source_response(response):
+    """Raise a typed error for rate limits, explicit challenges or access denial."""
+    _check_rate_limit(response)
+    if response is None:
+        return
+    headers = {
+        name.lower(): value
+        for name, value in (getattr(response, "headers", {}) or {}).items()
+    }
+    if headers.get("cf-mitigated", "").strip().lower() == "challenge":
+        raise PublisherBotBlock("Publisher returned a challenge response")
+    status = getattr(response, "status", getattr(response, "status_code", None))
+    if status in (401, 403):
+        raise SourceAccessDenied(f"Publisher HTTP {status}")
+    url = getattr(response, "url", "")
+    if isinstance(url, str):
+        path = urlsplit(url).path.rstrip("/").lower()
+        if path.endswith(("/login", "/signin", "/sign-in")):
+            raise SourceAccessDenied("Publisher login required")
 
 
 class BasePublisherScraper:
@@ -119,7 +290,6 @@ class BasePublisherScraper:
 
     # Stable publisher PDF endpoints can be downloaded even when the article
     # landing page is blocked. Other publishers retain page-first discovery.
-    prefer_known_pdf_candidates: bool = False
 
     # ── PDF 下载时是否从文章页提取同域 PDF 链接 ──
     # 仅 APS 需要：其 citation_pdf_url 是 link.aps.org 跨域重定向链接，
@@ -157,6 +327,8 @@ class BasePublisherScraper:
         self.html = ""
         self.last_download_diagnostics = {}
         self.last_page_diagnostics = {}
+        self.last_prewarm_diagnostics = {}
+        self.source_request_count = 0
 
     def start_browser(self, proxy=None, backend=None):
         """启动用于 Publisher 访问的持久化浏览器。
@@ -253,21 +425,27 @@ class BasePublisherScraper:
             bool: 预热是否成功（未配置时返回 True）。
         """
         logger = logging.getLogger(__name__)
+        self.last_prewarm_diagnostics = {}
         if not self.prewarm_url:
             return True
         try:
             logger.info("Prewarming %s → %s", type(self).__name__, self.prewarm_url)
-            self.page.goto(
-                self.prewarm_url, wait_until="domcontentloaded",
-                timeout=self._navigation_timeout(),
-            )
+            self.source_request_count += 1
+            with _observe_main_response(self.page, self.last_prewarm_diagnostics.update):
+                response = self.page.goto(
+                    self.prewarm_url, wait_until="domcontentloaded",
+                    timeout=self._navigation_timeout(),
+                )
+            self.last_prewarm_diagnostics.update(response_evidence(response))
+            check_source_response(response)
             self._wait_with_budget(15000)
             self.html = self.page.content()
             if self._is_cf_challenge_page(self.html, self.page.title()):
-                logger.info("Prewarm page hit CF challenge, waiting for it to clear")
-                self._wait_with_budget(15000)
+                raise PublisherBotBlock("Bot block: publisher verification page")
             logger.info("Prewarm done for %s", type(self).__name__)
             return True
+        except (SourceRateLimited, SourceAccessDenied, PublisherBotBlock):
+            raise
         except Exception as exc:
             logger.warning(
                 "Publisher session prewarm failed for %s (time limit: %s s): %s",
@@ -278,6 +456,19 @@ class BasePublisherScraper:
     # ──────────────────────────────────────────────────────────
     # HTTP Fallback 机制
     # ──────────────────────────────────────────────────────────
+
+    def _http_proxy_url(self):
+        """Return the browser's explicit route as an HTTP client proxy URL."""
+        proxy = getattr(self, "explicit_proxy", None)
+        if not proxy:
+            return None
+        server = proxy["server"]
+        if not proxy.get("username"):
+            return server
+        parts = urlsplit(server)
+        username = quote(proxy["username"], safe="")
+        password = quote(proxy.get("password", ""), safe="")
+        return urlunsplit(parts._replace(netloc=f"{username}:{password}@{parts.netloc}"))
 
     def _http_fetch(self, url: str, timeout_sec: int = 30) -> bool:
         """通过纯 HTTP 请求获取页面 HTML（绕过浏览器 Client Challenge）。
@@ -297,9 +488,12 @@ class BasePublisherScraper:
         if self.http_fallback_mode == "requests":
             try:
                 session = py_requests.Session()
-                # Nature HTTP 回退必须绕过环境代理。代理出口曾返回 406，
-                # 而直连可得到正常文章页；显式 publisher 代理仍由浏览器处理。
+                # The article's explicit route applies to its HTTP transport as well.
                 session.trust_env = False
+                proxy_url = self._http_proxy_url()
+                if proxy_url:
+                    session.proxies.update({"http": proxy_url, "https": proxy_url})
+                self.source_request_count += 1
                 resp = session.get(
                     url, timeout=timeout_sec, headers={
                         "User-Agent": (
@@ -314,19 +508,25 @@ class BasePublisherScraper:
                     },
                 )
                 return self._accept_http_page_response(resp, url, "requests")
+            except (SourceRateLimited, SourceAccessDenied, PublisherBotBlock):
+                raise
             except Exception as exc:
                 logger.debug("HTTP fallback (requests) failed: %s", exc)
                 return False
 
         elif self.http_fallback_mode == "curl_cffi":
             try:
-                from curl_cffi import requests as curl_req
-                resp = curl_req.get(
-                    url,
-                    impersonate="chrome",
-                    timeout=timeout_sec,
-                )
+                from curl_cffi import CurlOpt, requests as curl_req
+                proxy_url = self._http_proxy_url()
+                with curl_req.Session(
+                    trust_env=False,
+                    curl_options={CurlOpt.PROXY: proxy_url or "", CurlOpt.NOPROXY: ""},
+                ) as session:
+                    self.source_request_count += 1
+                    resp = session.get(url, impersonate="chrome", timeout=timeout_sec)
                 return self._accept_http_page_response(resp, url, "curl_cffi")
+            except (SourceRateLimited, SourceAccessDenied, PublisherBotBlock):
+                raise
             except ImportError:
                 logger.warning("HTTP fallback (curl_cffi) requires 'curl_cffi' package, falling back to browser")
                 return False
@@ -338,18 +538,27 @@ class BasePublisherScraper:
 
     def _accept_http_page_response(self, response, url, transport):
         """Record HTTP page evidence and reject successful CAPTCHA responses."""
-        self.html = response.text
-        title = Selector(text=self.html).css("title").xpath("string()").get() or ""
-        blocked = self._is_bot_page(self.html, title)
         self.last_page_diagnostics = {
             "transport": transport,
+            "response": response_evidence(response),
+        }
+        _check_rate_limit(response)
+        self.html = response.text
+        title = Selector(text=self.html).css("title").xpath("string()").get() or ""
+        self.page_url = response.url
+        blocked = self._is_bot_page(self.html, title)
+        self.last_page_diagnostics.update({
             "requested_url": url,
             "final_url": response.url,
             "http_status": response.status_code,
             "content_type": response.headers.get("Content-Type", ""),
             "title": title,
             "failure_kind": "bot_block" if blocked else None,
-        }
+        })
+        if getattr(self, "_page_readiness", None) is not None:
+            check_source_response(response)
+            if blocked:
+                raise PublisherBotBlock("Bot block: publisher verification page")
         response.raise_for_status()
         logger = logging.getLogger(__name__)
         if blocked:
@@ -428,6 +637,10 @@ class BasePublisherScraper:
     # ──────────────────────────────────────────────────────────
     # 通用元数据提取 Helper（各 parse_page 复用）
     # ──────────────────────────────────────────────────────────
+
+    def article_citation_doi(self):
+        """Read the article DOI advertised by the current HTML, if any."""
+        return self._extract_meta(Selector(text=self.html or ""), "citation_doi")
 
     @staticmethod
     def _extract_meta(sel, name: str) -> str:
@@ -535,8 +748,8 @@ class BasePublisherScraper:
         )
         try:
             with self._access_budget(
-                CFG.PUBLISHER_PAPER_BUDGET_SECONDS,
-                "Publisher article page access (per-paper)",
+                getattr(self, "_page_attempt_seconds", CFG.PUBLISHER_PAPER_BUDGET_SECONDS),
+                "Publisher article page access",
             ):
                 return self._fetch_page(url, html_path, timeout)
         except Exception:
@@ -544,6 +757,104 @@ class BasePublisherScraper:
             if url:
                 self.html = self._get_snapshot_html()
             raise
+
+    def _fetch_ready_article(self, readiness, url):
+        """Watch the main document from navigation through article readiness."""
+        rejected = None
+        self.last_page_diagnostics = {"transport": "browser"}
+
+        def note_response(response):
+            fields = response_evidence(response)
+            if fields:
+                if self.last_page_diagnostics.get("response", {}).get("login_redirect"):
+                    fields["login_redirect"] = True
+                self.last_page_diagnostics["response"] = fields
+
+        def on_response(response):
+            nonlocal rejected
+            request = response.request
+            if not request.is_navigation_request():
+                return
+            try:
+                if request.frame == self.page.main_frame:
+                    note_response(response)
+                    check_source_response(response)
+            except (SourceRateLimited, PublisherBotBlock, SourceAccessDenied) as error:
+                rejected = error
+            except Exception:
+                # Frame information can disappear during a redirect.
+                return
+
+        def check_rejected():
+            if rejected is not None:
+                raise rejected
+
+        self.page.on("response", on_response)
+        try:
+            for attempt in range(2):
+                try:
+                    navigation_timeout = self._navigation_timeout()
+                    self.source_request_count += 1
+                    response = self.page.goto(
+                        url, wait_until="commit", timeout=navigation_timeout,
+                    )
+                except AccessBudgetExceeded:
+                    raise
+                except Exception as error:
+                    check_rejected()
+                    transient = isinstance(error, (TimeoutError, PlaywrightTimeoutError))
+                    transient = transient or any(marker in str(error) for marker in (
+                        "NS_ERROR_ABORT", "NS_ERROR_NET_RESET", "ERR_CONNECTION_RESET",
+                        "ERR_TIMED_OUT", "ERR_ABORTED",
+                    ))
+                    if attempt or not transient:
+                        if isinstance(error, (TimeoutError, PlaywrightTimeoutError)):
+                            raise ArticleNavigationTimeout("Article navigation timed out") from error
+                        raise ArticleNavigationError("Article main document did not load") from error
+                    continue
+                check_rejected()
+                note_response(response)
+                check_source_response(response)
+                status = getattr(response, "status", None)
+                if isinstance(status, int) and status >= 400:
+                    raise PageParseError(f"Publisher HTTP {status}")
+                break
+
+            while True:
+                check_rejected()
+                try:
+                    self._remaining_timeout(1)
+                except AccessBudgetExceeded as error:
+                    raise PageParseError("Target article fields unavailable after document commit") from error
+                try:
+                    self.html = self.page.content()
+                    self.page_url = self.page.url
+                    title = self.page.title()
+                except Exception as error:
+                    if not any(fragment in str(error).lower() for fragment in (
+                        "execution context was destroyed", "page is navigating",
+                        "frame was detached", "changing the content",
+                    )):
+                        raise
+                else:
+                    check_rejected()
+                    if self._is_bot_page(self.html, title):
+                        raise PublisherBotBlock("Bot block: publisher verification page")
+                    result = readiness()
+                    if result is not None:
+                        return result
+                try:
+                    self._wait_with_budget(1000)
+                except AccessBudgetExceeded as error:
+                    raise PageParseError("Target article fields unavailable after document commit") from error
+        finally:
+            self.page.remove_listener("response", on_response)
+
+    def _ready_http_page(self, readiness, url):
+        """Try the configured HTTP transport without changing the access route."""
+        if self._http_fetch(url, timeout_sec=self._remaining_timeout(30000) / 1000):
+            return readiness()
+        return None
 
     def _fetch_page(self, url=None, html_path=None, timeout=8000):
         """获取论文页面 HTML 源码。
@@ -568,6 +879,13 @@ class BasePublisherScraper:
         Raises:
             PageParseError: 如果提供了 html_path 但文件不存在。
         """
+        readiness = getattr(self, "_page_readiness", None)
+        if url and readiness is not None:
+            if self.http_fallback_mode and self.http_fallback_strategy == "primary":
+                result = self._ready_http_page(readiness, url)
+                if result is not None:
+                    return result
+            return self._fetch_ready_article(readiness, url)
         if url:
             self.page_url = url
 
@@ -577,7 +895,11 @@ class BasePublisherScraper:
                     url, timeout_sec=self._remaining_timeout(max(timeout, 30000)) / 1000,
                 ):
                     if not self._is_bot_page(self.html):
-                        return
+                        if readiness is None:
+                            return
+                        result = readiness()
+                        if result is not None:
+                            return result
                     # HTTP 返回的是 bot/拦截页，继续降级走浏览器
                     logging.getLogger(__name__).info(
                         "HTTP primary fetch returned a bot page, "
@@ -587,7 +909,7 @@ class BasePublisherScraper:
 
             # ── 浏览器导航（原有逻辑） ──
             try:
-                self.page.goto(
+                response = self.page.goto(
                     url, wait_until="domcontentloaded",
                     timeout=self._navigation_timeout(),
                 )
@@ -603,7 +925,7 @@ class BasePublisherScraper:
                         or not retry_url.startswith(("http://", "https://"))
                     ):
                         retry_url = url
-                    self.page.goto(
+                    response = self.page.goto(
                         retry_url, wait_until="domcontentloaded",
                         timeout=self._navigation_timeout(),
                     )
@@ -613,11 +935,17 @@ class BasePublisherScraper:
                         if self._http_fetch(
                             url, timeout_sec=self._remaining_timeout(max(timeout, 30000)) / 1000,
                         ):
-                            return
+                            if readiness is None:
+                                return
+                            result = readiness()
+                            if result is not None:
+                                return result
                     self._save_error_html(url, "goto_retry_failed")
                     raise PageParseError(
                         f"Navigation failed after retry: {e2}"
                     ) from e2
+            _check_rate_limit(response)
+
             # 等待 timeout ms，给 Cloudflare Challenge 足够时间自动通过
             self._wait_with_budget(timeout)
             self.html = self.page.content()
@@ -830,6 +1158,31 @@ class BasePublisherScraper:
             text = body.decode("utf-8", errors="replace")
         self.html = text
 
+    def _record_pdf_transport(self, **details):
+        preflight = self.last_download_diagnostics.get("preflight")
+        for field in ("requested_url", "final_url"):
+            if field in details:
+                details[field] = _diagnostic_url(details[field])
+        self.last_download_diagnostics = details
+        if preflight is not None:
+            self.last_download_diagnostics["preflight"] = preflight
+
+    def _check_pdf_response(self, response):
+        """Stop automated PDF transport fallback on a source access decision."""
+        fields = response_evidence(response)
+        if fields:
+            self.last_download_diagnostics["response"] = fields
+        if getattr(self, "_download_deadline", None) is not None:
+            check_source_response(response)
+        else:
+            _check_rate_limit(response)
+
+    def _mark_pdf_request(self):
+        self.source_request_count += 1
+        preflight = self.last_download_diagnostics.get("preflight")
+        if preflight is not None:
+            preflight["pdf_request_sent"] = True
+
     def _http_get_with_cookies(self, pdf_url: str, page_url: str | None,
                                ua: str, timeout_sec: int = 120) -> bytes | None:
         """一级：requests + 浏览器 cookies 直接下载。
@@ -867,31 +1220,25 @@ class BasePublisherScraper:
                 "User-Agent": ua,
                 "Referer": page_url or "",
             })
-            explicit_proxy = getattr(self, "explicit_proxy", None)
-            if explicit_proxy:
-                proxy_url = explicit_proxy["server"]
-                if explicit_proxy.get("username"):
-                    parts = urlsplit(proxy_url)
-                    credentials = quote(explicit_proxy["username"], safe="") + ":"
-                    credentials += quote(
-                        explicit_proxy.get("password", ""), safe="")
-                    proxy_url = urlunsplit(parts._replace(
-                        netloc=credentials + "@" + parts.netloc))
+            proxy_url = self._http_proxy_url()
+            if proxy_url:
                 session.proxies.update({"http": proxy_url, "https": proxy_url})
+            self._mark_pdf_request()
             resp = session.get(pdf_url, timeout=timeout_sec)
-            self.last_download_diagnostics = {
-                "route": ("requests_proxy" if explicit_proxy
-                          else "requests_direct"),
-                "requested_url": pdf_url,
-                "final_url": resp.url,
-                "http_status": resp.status_code,
-                "content_type": resp.headers.get("Content-Type", ""),
-            }
+            self._record_pdf_transport(
+                route="requests_proxy" if proxy_url else "requests_direct",
+                requested_url=pdf_url, final_url=resp.url,
+                http_status=resp.status_code,
+                content_type=resp.headers.get("Content-Type", ""),
+            )
             self._cache_html_response(
                 resp.content, resp.headers.get("Content-Type", ""),
             )
+            self._check_pdf_response(resp)
             resp.raise_for_status()
             return resp.content
+        except (SourceRateLimited, SourceAccessDenied, PublisherBotBlock):
+            raise
         except Exception as err:
             logger.debug(f"HTTP download failed ({err})")
             return None
@@ -914,21 +1261,23 @@ class BasePublisherScraper:
         logger = logging.getLogger(__name__)
         try:
             headers = {"Referer": page_url or ""}
+            self._mark_pdf_request()
             resp = self.context.request.get(
                 pdf_url, headers=headers, timeout=timeout,
             )
-            self.last_download_diagnostics = {
-                "route": (
+            self._record_pdf_transport(
+                route=(
                     "browser_context_proxy" if getattr(self, "explicit_proxy", None)
                     else "browser_context_direct"
                 ),
-                "requested_url": pdf_url,
-                "final_url": getattr(resp, "url", pdf_url),
-                "http_status": getattr(resp, "status", None),
-                "content_type": (getattr(resp, "headers", {}) or {}).get(
+                requested_url=pdf_url,
+                final_url=getattr(resp, "url", pdf_url),
+                http_status=getattr(resp, "status", None),
+                content_type=(getattr(resp, "headers", {}) or {}).get(
                     "content-type", ""
                 ),
-            }
+            )
+            self._check_pdf_response(resp)
             body = resp.body()
             self._cache_html_response(
                 body, (getattr(resp, "headers", {}) or {}).get(
@@ -936,6 +1285,8 @@ class BasePublisherScraper:
                 ),
             )
             return body
+        except (SourceRateLimited, SourceAccessDenied, PublisherBotBlock):
+            raise
         except Exception as err:
             logger.debug(f"Context request download failed ({err})")
             return None
@@ -958,13 +1309,13 @@ class BasePublisherScraper:
             Verified PDF bytes, or None when navigation/download fails.
         """
         logger = logging.getLogger(__name__)
-        self.last_download_diagnostics = {
-            "requested_url": pdf_url,
-            "route": (
+        self._record_pdf_transport(
+            requested_url=pdf_url,
+            route=(
                 "publisher_browser_proxy" if getattr(self, "explicit_proxy", None)
                 else "publisher_browser_direct"
             ),
-        }
+        )
         downloads = []
 
         def listener(download):
@@ -972,23 +1323,35 @@ class BasePublisherScraper:
             downloads.append(download)
 
         deadline = time.monotonic() + timeout / 1000
+        if getattr(self, "_download_deadline", None) is not None:
+            deadline = min(deadline, self._download_deadline)
         listener_registered = False
         try:
             self.page.on("download", listener)
             listener_registered = True
             response = None
             try:
-                response = self.page.goto(
-                    pdf_url, wait_until="domcontentloaded", timeout=timeout,
-                )
+                navigation_timeout = timeout
+                if getattr(self, "_download_deadline", None) is not None:
+                    navigation_timeout = self._download_timeout(min(
+                        timeout, CFG.PUBLISHER_NAVIGATION_TIMEOUT_SECONDS * 1000,
+                    ))
+                self._mark_pdf_request()
+                evidence = self.last_download_diagnostics.setdefault("response", {})
+                with _observe_main_response(self.page, evidence.update):
+                    response = self.page.goto(
+                        pdf_url, wait_until="domcontentloaded", timeout=navigation_timeout,
+                    )
             except Exception as error:
                 # Attachment downloads can abort navigation while still
                 # delivering a download event. Do not discard that event.
                 logger.debug("PDF navigation interrupted: %s", error)
+            self._check_pdf_response(response)
             if response is not None:
                 content_type = response.headers.get("content-type", "")
                 self.last_download_diagnostics.update(
-                    final_url=response.url, http_status=response.status,
+                    final_url=_diagnostic_url(response.url),
+                    http_status=response.status,
                     content_type=content_type,
                 )
                 try:
@@ -1109,6 +1472,9 @@ class BasePublisherScraper:
                                     encoded: btoa(chunks.join('')),
                                     status: response.status,
                                     contentType: response.headers.get('content-type') || '',
+                                    retryAfter: response.headers.get('retry-after'),
+                                    cfMitigated: response.headers.get('cf-mitigated'),
+                                    cfRay: response.headers.get('cf-ray'),
                                     url: response.url,
                                 };
                             } finally {
@@ -1119,8 +1485,18 @@ class BasePublisherScraper:
                     self.last_download_diagnostics.update(
                         fetch_http_status=result["status"],
                         fetch_content_type=result["contentType"],
-                        fetch_final_url=result["url"],
+                        fetch_final_url=_diagnostic_url(result["url"]),
                     )
+                    fetch_headers = {
+                        name: value for name, value in {
+                            "retry-after": result.get("retryAfter"),
+                            "cf-mitigated": result.get("cfMitigated"),
+                            "cf-ray": result.get("cfRay"),
+                        }.items() if value
+                    }
+                    self._check_pdf_response(SimpleNamespace(
+                        status=result["status"], url=result["url"], headers=fetch_headers,
+                    ))
                     pdf_body = base64.b64decode(result["encoded"], validate=True)
                     if result["status"] != 200 or not self._is_pdf_bytes(pdf_body):
                         self._cache_html_response(pdf_body, result["contentType"])
@@ -1143,11 +1519,13 @@ class BasePublisherScraper:
                 self._cache_html_response(pdf_body)
                 return None
             self.last_download_diagnostics.update(
-                delivery=delivery, final_url=download.url,
+                delivery=delivery, final_url=_diagnostic_url(download.url),
             )
             logger.info("Browser %s PDF succeeded: %d bytes", delivery, len(pdf_body))
             return pdf_body
         except Exception as err:
+            if isinstance(err, (SourceRateLimited, SourceAccessDenied, PublisherBotBlock)):
+                raise
             self.last_download_diagnostics["error_type"] = type(err).__name__
             self.last_download_diagnostics["error"] = str(err)[:300]
             logger.debug(f"Browser navigation download failed: {err}")
@@ -1164,6 +1542,18 @@ class BasePublisherScraper:
                     self.page.remove_listener("download", listener)
                 except Exception as error:
                     logger.debug("Could not remove download listener: %s", error)
+
+    def _download_timeout(self, milliseconds):
+        """Clamp one PDF transport to the current download attempt."""
+        deadline = getattr(self, "_download_deadline", None)
+        if deadline is None:
+            return milliseconds
+        remaining = int((deadline - time.monotonic()) * 1000)
+        if remaining <= 0:
+            raise AccessBudgetExceeded(
+                "PDF download attempt", CFG.PHASE_E2_DOWNLOAD_ATTEMPT_BUDGET_SECONDS,
+            )
+        return min(milliseconds, remaining)
 
     def download_pdf(self, pdf_url: str, page_url: str | None = None,
                      timeout: int = 60000) -> bytes:
@@ -1209,6 +1599,12 @@ class BasePublisherScraper:
         self.page_url = page_url or ""
         self.html = ""
         self._navigation_origin_url = None
+        preflight = {
+            "article_url": _diagnostic_url(page_url),
+            "candidate_url": _diagnostic_url(pdf_url),
+            "pdf_request_sent": False,
+        }
+        self.last_download_diagnostics = {"preflight": preflight}
 
         # 先在论文页面建立上下文（referrer / cookie / session）
         if page_url:
@@ -1216,23 +1612,33 @@ class BasePublisherScraper:
             with self._access_budget(
                 CFG.PUBLISHER_PREWARM_BUDGET_SECONDS,
                 "Article page prewarm before PDF download",
-            ):
+            ), _observe_pdf_prewarm(self.page) as navigation_snapshot:
+                stage = "domcontentloaded"
                 try:
-                    self.page.goto(
+                    response = self.page.goto(
                         page_url, wait_until="domcontentloaded",
                         timeout=self._navigation_timeout(),
                     )
+                    self._check_pdf_response(response)
+                    stage = "post_navigation_wait"
                     self._wait_with_budget(15000)
+                    stage = "page_content"
                     page_html = self.page.content()
                     if isinstance(page_html, str):
                         self.html = page_html
+                except (SourceRateLimited, SourceAccessDenied, PublisherBotBlock):
+                    raise
                 except Exception as error:
+                    if isinstance(error, (TimeoutError, PlaywrightTimeoutError)):
+                        preflight["navigation_timeout"] = {
+                            **navigation_snapshot(), "wait_stage": stage,
+                        }
                     # A DOI landing page may timeout or be blocked while the
                     # actual PDF endpoint is still reachable.  Keep trying the
                     # supplied PDF URL instead of aborting the whole chain.
                     logger.warning(
                         "论文页预热失败（时间上限 %s 秒），继续尝试 PDF URL: %s",
-                        CFG.PUBLISHER_PREWARM_BUDGET_SECONDS, error,
+                        CFG.PUBLISHER_PREWARM_BUDGET_SECONDS, type(error).__name__,
                     )
                     try:
                         page_html = self.page.content()
@@ -1262,18 +1668,27 @@ class BasePublisherScraper:
                     except Exception:
                         if _attempt == 0:
                             logger.debug("上下文可能因导航被销毁，3s 后重试...")
-                            self.page.wait_for_timeout(3000)
+                            self.page.wait_for_timeout(self._download_timeout(3000))
                 if on_page_url:
                     logger.debug(f"页面中找到同域 PDF 链接: {on_page_url}")
                     pdf_url = on_page_url
 
         # Accepted Papers intentionally have no published PDF.  Check both
         # the requested and the post-redirect URL, plus the visible marker.
-        final_url = getattr(self.page, "url", "") or ""
-        page_text = (self.html or "").lower()
-        if "/accepted/" in final_url.lower() or "/accepted/" in str(pdf_url).lower():
-            raise RuntimeError("not_yet_published: Accepted Paper has no PDF")
-        if "accepted paper" in page_text and not self._is_pdf_bytes(None):
+        final_url = (getattr(self.page, "url", "") or "") if page_url else ""
+        preflight.update(
+            final_article_url=_diagnostic_url(final_url),
+            selected_pdf_url=_diagnostic_url(pdf_url),
+        )
+        accepted_signals = [
+            name for name, matches in (
+                ("article_url", "/accepted/" in final_url.lower()),
+                ("pdf_url", "/accepted/" in str(pdf_url).lower()),
+                ("html_marker", self._has_accepted_paper_badge()),
+            ) if matches
+        ]
+        if accepted_signals:
+            preflight["accepted_signals"] = accepted_signals
             raise RuntimeError("not_yet_published: Accepted Paper has no PDF")
 
         logger.debug(f"下载 PDF: {pdf_url}")
@@ -1284,19 +1699,26 @@ class BasePublisherScraper:
                   "(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
 
         pdf_body = self._http_get_with_cookies(
-            pdf_url, page_url, ua, timeout_sec=max(timeout // 1000, 30),
+            pdf_url, page_url, ua,
+            timeout_sec=self._download_timeout(max(timeout, 30000)) / 1000,
         )
+        self._check_pdf_verification(pdf_body)
 
         if not self._is_pdf_bytes(pdf_body):
             logger.debug("HTTP download returned non-PDF, trying context request...")
-            pdf_body = self._context_request_get(pdf_url, page_url, timeout=timeout)
+            pdf_body = self._context_request_get(
+                pdf_url, page_url, timeout=self._download_timeout(timeout),
+            )
+            self._check_pdf_verification(pdf_body)
 
         if not self._is_pdf_bytes(pdf_body):
             logger.debug(
                 "Previous paths returned non-PDF, "
                 "trying browser navigation download..."
             )
-            pdf_body = self._browser_nav_download(pdf_url, timeout=timeout)
+            pdf_body = self._browser_nav_download(
+                pdf_url, timeout=self._download_timeout(timeout),
+            )
 
         if not self._is_pdf_bytes(pdf_body):
             if self._is_bot_page(self.html):
@@ -1310,6 +1732,14 @@ class BasePublisherScraper:
             )
 
         return pdf_body
+
+    def _check_pdf_verification(self, payload):
+        if (getattr(self, "_download_deadline", None) is not None
+                and not self._is_pdf_bytes(payload) and self._is_bot_page(self.html)):
+            raise PublisherBotBlock("Bot block: PDF request returned a verification page")
+
+    def _has_accepted_paper_badge(self):
+        return False
 
     def close(self):
         """关闭浏览器上下文并清理持久化 profile 数据。
@@ -1346,6 +1776,14 @@ class PageParseError(Exception):
     当 HTML 文件不存在、页面结构发生变化、或无法找到预期的元素时抛出。
     """
     pass
+
+
+class ArticleNavigationError(PageParseError):
+    """Article navigation failed before the requested document was ready."""
+
+
+class ArticleNavigationTimeout(ArticleNavigationError):
+    """The main document did not arrive before the navigation deadline."""
 
 
 class NonResearchPageError(Exception):
@@ -1394,6 +1832,9 @@ class APSScraper(BasePublisherScraper):
     # 需从文章页提取同域 journals.aps.org 直链（见基类 extract_on_page_pdf_link）。
     extract_on_page_pdf_link: bool = True
 
+    def _has_accepted_paper_badge(self):
+        return bool(self.html) and _has_aps_accepted_badge(Selector(text=self.html))
+
     def parse_page(self):
         """解析 APS 论文页面。
 
@@ -1424,7 +1865,7 @@ class APSScraper(BasePublisherScraper):
                 "AcceptedPaper: page structure differs (Accepted Paper, no full text available)"
             )
         # 特征 2: HTML 含 Accepted Paper 特征标签
-        if sel.css('ul.flex.justify-start li.article-feature-tag::text').get() == 'Accepted Paper':
+        if _has_aps_accepted_badge(sel):
             raise AcceptedPaperError(
                 "AcceptedPaper: page structure differs (Accepted Paper, no full text available)"
             )
@@ -1943,7 +2384,6 @@ class IOPScraper(BasePublisherScraper):
     # 浏览器失败时用 curl_cffi（带 TLS 指纹伪造）回退。
     http_fallback_mode = "curl_cffi"
     http_fallback_strategy = "fallback"
-    prefer_known_pdf_candidates = True
 
     def parse_page(self):
         """解析 IOP 论文页面。

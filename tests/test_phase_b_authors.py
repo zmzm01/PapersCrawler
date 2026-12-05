@@ -28,9 +28,11 @@ def _make_paper(authors=None):
 @patch("pipeline.phase_b.CrossrefClient")
 @patch("pipeline.phase_b.DatabaseClient")
 def test_phase_b_marks_failed_when_authors_missing(
-        mock_db_cls, mock_cr_cls, mock_openalex_cls):
+        mock_db_cls, mock_cr_cls, mock_openalex_cls, monkeypatch):
     """Missing authors stays FAILED while OpenAlex fills missing fields."""
-    from pipeline.phase_b import phase_b_crossref
+    from pipeline.phase_b import CFG, phase_b_crossref
+
+    monkeypatch.setattr(CFG, "OPENALEX_ENABLED", True)
 
     mock_db = MagicMock()
     mock_db.get_pendings.return_value = [{"doi": "10.1234/test"}]

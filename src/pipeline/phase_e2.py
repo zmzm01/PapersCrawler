@@ -7,16 +7,48 @@ import logging
 import random
 import time
 from datetime import datetime
+from io import BytesIO
+from urllib.parse import urlsplit
 
 from common import format_error_for_record
 from config import BROWSER_SESSION_DIR, CFG, MINERU_OUTPUT_DIR
 from db.database import FetchStatus
-from pipeline.base import SCRAPER_MAP, record_browser_event
+from local_pdf import is_valid_pdf_file as _is_valid_pdf_file
+from local_pdf import pdf_directory_name, store_pdf_if_missing
+from pipeline.access import (
+    AUTH_COOLDOWN_SECONDS, access_routes, fetch_article, launch_options,
+    pause_publisher, publisher_paused,
+)
+from pipeline.base import SCRAPER_MAP, record_browser_event, source_proxy
 from processors.mineru_paper_parser import MinerUParser
-from sources.fulltext import is_probable_pdf_url, resolve_candidates
-from sources.publisher import BasePublisherScraper
+from sources.fulltext import eligible_oa_pdf, is_probable_pdf_url, resolve_candidates
+from sources.open_pdf import fetch_open_pdf
+from sources.openalex import (
+    OpenAlexAccessDenied, OpenAlexClient, OpenAlexNotFoundError, OpenAlexRateLimited,
+)
+from sources.publisher import (
+    AcceptedPaperError, AccessBudgetExceeded, ArticleNavigationError, ArticleNavigationTimeout,
+    BasePublisherScraper,
+    NonResearchPageError, PageParseError, PublisherBotBlock, SourceAccessDenied,
+    SourceRateLimited, _diagnostic_url,
+)
 
 logger = logging.getLogger(__name__)
+
+OA_MISS_SECONDS = 7 * 24 * 3600
+PUBLISHER_DOMAINS = {
+    "aip": ("aip.org", "scitation.org"),
+    "aps": ("aps.org",),
+    "cambridge": ("cambridge.org",),
+    "iop": ("iop.org",),
+    "nature": ("nature.com",),
+    "optica": ("optica.org", "osa.org"),
+    "science": ("science.org", "sciencemag.org"),
+}
+
+
+class MissingPdfCandidate(PageParseError):
+    """No eligible PDF address has been discovered for the paper."""
 
 
 def _reserve_pdf_download(db, paper):
@@ -44,121 +76,68 @@ def _reserve_pdf_download(db, paper):
     return False
 
 
-def _launch_downloader(db, publisher, downloader_class, session_dir, proxy,
-                       preferred_backend=None):
-    """Launch an E2 downloader with configured backend fallback."""
-    primary = preferred_backend or CFG.BROWSER_PRIMARY_BACKEND
-    fallback = CFG.BROWSER_FALLBACK_BACKEND
-    backends = [primary] + ([fallback] if fallback != primary else [])
-    last_error = None
-    for index, backend in enumerate(backends):
-        backend_session_dir = session_dir / f"backend_{backend}"
-        backend_session_dir.mkdir(parents=True, exist_ok=True)
-        downloader = downloader_class(backend_session_dir)
-        is_fallback = (
-            backend == fallback and backend != CFG.BROWSER_PRIMARY_BACKEND
-        )
-        started = time.monotonic()
+class _DownloadBrowser:
+    """Keep at most one browser open for a publisher."""
+
+    def __init__(self, publisher, scraper_class):
+        self.directory = BROWSER_SESSION_DIR / "mineru_download" / publisher
+        self.scraper_class = scraper_class
+        self.scraper = None
+        self.route = None
+
+    def open(self, route, deadline):
+        if self.scraper is not None and self.route == route:
+            return self.scraper
+        self.close()
+        directory = self.directory / f"{route.name}_{route.backend}"
+        directory.mkdir(parents=True, exist_ok=True)
+        scraper = self.scraper_class(directory)
+        scraper.browser_launch_options = launch_options(deadline)
         try:
-            parameters = inspect.signature(
-                downloader.start_browser,
-            ).parameters
+            parameters = inspect.signature(scraper.start_browser).parameters
             if "backend" in parameters:
-                downloader.start_browser(proxy, backend=backend)
+                scraper.start_browser(route.proxy, backend=route.backend)
             else:
-                downloader.start_browser(proxy)
-            if not hasattr(downloader, "browser_backend"):
-                downloader.browser_backend = backend
-            downloader.is_fallback_backend = is_fallback
-            record_browser_event(
-                db,
-                "E2", publisher, None, "launch", backend, "success",
-                duration_ms=round((time.monotonic() - started) * 1000),
-                is_fallback=is_fallback,
-                fallback_kind="launch_backend" if is_fallback else None,
-                retry_index=index,
-            )
-            return downloader
-        except Exception as error:
-            last_error = error
-            record_browser_event(
-                db,
-                "E2", publisher, None, "launch", backend, "failed",
-                failure_kind="launch_error", error=str(error),
-                duration_ms=round((time.monotonic() - started) * 1000),
-                is_fallback=is_fallback,
-                fallback_kind="launch_backend" if is_fallback else None,
-                retry_index=index,
-            )
-            downloader.close()
-    raise last_error
-
-
-def _is_fallback_downloader(downloader):
-    """Return whether the active downloader represents a fallback backend."""
-    return bool(getattr(downloader, "is_fallback_backend", False))
-
-
-def _fallback_event_fields(downloader):
-    """Return unambiguous audit fields for the active downloader backend."""
-    if not _is_fallback_downloader(downloader):
-        return {"is_fallback": False}
-    return {
-        "is_fallback": True,
-        "fallback_kind": "task_backend",
-        "retry_index": 1,
-    }
-
-
-def _switch_downloader_backend(db, publisher, downloader, downloader_class,
-                               session_dir, proxy, target_backend):
-    """Replace an active downloader without nesting sync Playwright loops.
-
-    Parameters
-    ----------
-    db : DatabaseClient
-        Database used for browser audit events.
-    publisher : str
-        Publisher key for audit events.
-    downloader : BasePublisherScraper
-        Currently active downloader. It is closed before the replacement is
-        launched because Playwright sync managers cannot be nested safely.
-    downloader_class : type
-        Scraper class used to create the replacement.
-    session_dir : pathlib.Path
-        Base browser session directory.
-    proxy : dict or None
-        Publisher-specific proxy configuration.
-    target_backend : str
-        Browser backend to activate.
-
-    Returns
-    -------
-    tuple
-        ``(active_downloader, launch_error)``. When the target backend cannot
-        start, the primary backend is restored when possible and the original
-        target launch exception is returned.
-    """
-    downloader.close()
-    try:
-        replacement = _launch_downloader(
-            db, publisher, downloader_class, session_dir, proxy,
-            preferred_backend=target_backend,
-        )
-        return replacement, None
-    except Exception as launch_error:
-        try:
-            restored = _launch_downloader(
-                db, publisher, downloader_class, session_dir, proxy,
-                preferred_backend=CFG.BROWSER_PRIMARY_BACKEND,
-            )
+                scraper.start_browser(route.proxy)
         except Exception:
-            raise launch_error
-        return restored, launch_error
+            _close_downloader(scraper)
+            raise
+        self.scraper, self.route = scraper, route
+        return scraper
+
+    def close(self):
+        _close_downloader(self.scraper)
+        self.scraper, self.route = None, None
+
+
+def _close_downloader(scraper):
+    if scraper is not None:
+        try:
+            scraper.close()
+        except Exception:
+            logger.debug("E2 browser cleanup failed", exc_info=True)
 
 
 def _failure_kind(error):
     """Classify a download error for audit and future retry policy."""
+    if isinstance(error, SourceRateLimited):
+        return "rate_limited"
+    if isinstance(error, AccessBudgetExceeded):
+        return "access_budget"
+    if isinstance(error, MissingPdfCandidate):
+        return "no_eligible_pdf"
+    if isinstance(error, ArticleNavigationTimeout):
+        return "navigation_timeout"
+    if isinstance(error, ArticleNavigationError):
+        return "navigation_failed"
+    if isinstance(error, PublisherBotBlock):
+        return "bot_block"
+    if isinstance(error, SourceAccessDenied):
+        return "auth_required"
+    if isinstance(error, AcceptedPaperError):
+        return "not_yet_published"
+    if isinstance(error, NonResearchPageError):
+        return "non_research"
     message = str(error).lower()
     if "bot block" in message or "captcha" in message:
         return "bot_block"
@@ -166,23 +145,20 @@ def _failure_kind(error):
         return "not_yet_published"
     if "403" in message or "401" in message or "login" in message:
         return "auth_required"
-    if "429" in message or "rate" in message:
+    if "429" in message or "rate limited" in message:
         return "rate_limited"
     if "timeout" in message:
         return "timeout"
-    if "invalid pdf" in message or "no pdf" in message:
+    if "invalid pdf" in message or "未返回有效 pdf" in message:
         return "invalid_pdf"
     return "download_error"
 
 
-def _select_download_candidates(candidates, publisher_pdf_url, has_page_parser):
+def _select_download_candidates(candidates, publisher_pdf_url):
     """Select candidates that are safe to pass to the PDF transport.
 
-    When a publisher scraper is available, its article page is the source of
-    truth for a missing PDF URL.  Landing-page-only candidates from Crossref
-    or OpenAlex must not be treated as direct PDF endpoints after that page
-    lookup fails.  A legacy or page-parsed ``publisher_pdf_url`` remains
-    authoritative even when its endpoint has an unusual URL shape.
+    The stored publisher PDF remains authoritative even when its endpoint
+    has an unusual URL shape. Other metadata must identify a PDF endpoint.
 
     Parameters
     ----------
@@ -190,21 +166,22 @@ def _select_download_candidates(candidates, publisher_pdf_url, has_page_parser):
         Full-text candidates returned by ``resolve_candidates``.
     publisher_pdf_url : str or None
         PDF URL already present on the paper row or obtained from the page.
-    has_page_parser : bool
-        Whether E2 can use a concrete Publisher scraper to resolve the page.
 
     Returns
     -------
     list of dict
         Candidates suitable for the PDF download loop.
     """
-    candidates = list(candidates or [])
-    if publisher_pdf_url or not has_page_parser:
-        return candidates
-    return [
-        candidate for candidate in candidates
-        if is_probable_pdf_url(candidate.get("url"))
+    direct = [
+        candidate for candidate in candidates or ()
+        if candidate.get("source") != "openalex" and not candidate.get("verified_oa")
+        and _hostname(candidate["url"])
+        and (
+            candidate["url"] == publisher_pdf_url
+            or is_probable_pdf_url(candidate["url"])
+        )
     ]
+    return sorted(direct, key=lambda item: item["url"] != publisher_pdf_url)
 
 
 def _save_e2_error_html(downloader, url, doi, operation):
@@ -244,15 +221,366 @@ def _is_accepted_url(url):
     return "/accepted/" in str(url or "").lower()
 
 
-def _is_valid_pdf_file(file_path):
-    """Return whether ``file_path`` exists and starts with a PDF signature."""
+def _record_attempt(
+    db, publisher, doi, route, operation, started, error=None, *, request_count=0,
+    response=None,
+):
+    """Record exactly one event per executed page or download stage."""
+    failure_kind = (
+        "launch_error" if error and operation == "launch"
+        else _failure_kind(error) if error else None
+    )
+    record_browser_event(
+        db, "E2", publisher, doi, operation, route.backend,
+        "skipped" if failure_kind in ("not_yet_published", "non_research")
+        else "failed" if error else "success",
+        failure_kind=failure_kind, error=format_error_for_record(error) if error else None,
+        duration_ms=round((time.monotonic() - started) * 1000),
+        is_fallback=route.reason is not None, fallback_kind=route.reason,
+        proxy_route=route.name, request_count=request_count, response=response,
+    )
+
+
+def _resolve_pdf(db, browser, publisher, paper, route):
+    """Find a usable PDF link without discarding known download candidates."""
+    page_url = paper["page_url"]
+    started = time.monotonic()
+    budget = CFG.PHASE_E2_PAGE_ATTEMPT_BUDGET_SECONDS
+    deadline = started + budget
+    doi = paper["doi"]
+    scraper = None
     try:
-        if not file_path.is_file() or file_path.stat().st_size <= 0:
-            return False
-        with file_path.open("rb") as stream:
-            return stream.read(5) == b"%PDF-"
-    except OSError:
-        return False
+        scraper = browser.open(route, deadline)
+        scraper.source_request_count = 0
+        parsed = fetch_article(scraper, page_url, doi, deadline, budget, need_pdf=True)
+        db.update_publisher_pdf_url(doi, parsed.pdf_url)
+    except Exception as error:
+        _record_attempt(
+            db, publisher, doi, route, "lazy_page_fetch" if scraper else "launch", started, error,
+            request_count=getattr(scraper, "source_request_count", 0),
+            response=getattr(scraper, "last_page_diagnostics", {}).get("response"),
+        )
+        if isinstance(error, (SourceRateLimited, SourceAccessDenied, PublisherBotBlock,
+                              AcceptedPaperError, NonResearchPageError)):
+            raise
+        logger.warning("Lazy fetch failed [%s]: %s", doi, error)
+        if browser.scraper is not None:
+            _save_e2_error_html(browser.scraper, page_url, doi, "lazy_page_fetch")
+        raise
+    _record_attempt(
+        db, publisher, doi, route, "lazy_page_fetch", started,
+        request_count=scraper.source_request_count,
+        response=getattr(scraper, "last_page_diagnostics", {}).get("response"),
+    )
+    paper["pdf_url"] = parsed.pdf_url
+    return {"url": parsed.pdf_url, "source": "publisher"}
+
+
+def _download_candidates(db, browser, publisher, paper, route, candidates):
+    """Try ordered PDF candidates inside one browser and route deadline."""
+    started = time.monotonic()
+    deadline = started + CFG.PHASE_E2_DOWNLOAD_ATTEMPT_BUDGET_SECONDS
+    doi = paper["doi"]
+    operation = "launch"
+    last_error = None
+    scraper = None
+    try:
+        scraper = browser.open(route, deadline)
+        scraper.source_request_count = 0
+        operation = "pdf_download"
+        for candidate in candidates:
+            if time.monotonic() >= deadline:
+                raise AccessBudgetExceeded(
+                    "PDF download attempt", CFG.PHASE_E2_DOWNLOAD_ATTEMPT_BUDGET_SECONDS,
+                )
+            scraper._download_deadline = scraper._paper_deadline = deadline
+            url = candidate["url"]
+            scraper.last_download_diagnostics = {}
+            attempt_diagnostics = {
+                "location_source": candidate.get("source", "publisher"),
+            }
+            try:
+                pdf = scraper.download_pdf(
+                    url, page_url=None,
+                )
+                if not pdf or not pdf.startswith(b"%PDF-"):
+                    raise RuntimeError("Invalid PDF content")
+            except Exception as error:
+                error.pdf_attempt_diagnostics = attempt_diagnostics
+                if _stops_publisher_retry(error):
+                    raise
+                last_error = error
+                _save_e2_error_html(scraper, url, doi, "pdf_download")
+            else:
+                _record_attempt(
+                    db, publisher, doi, route, operation, started,
+                    request_count=scraper.source_request_count,
+                    response=getattr(scraper, "last_download_diagnostics", {}).get("response"),
+                )
+                return pdf, attempt_diagnostics
+            finally:
+                attempt_diagnostics.update(
+                    getattr(scraper, "last_download_diagnostics", {}),
+                )
+                preflight = attempt_diagnostics.get("preflight", {})
+                if "navigation_timeout" in preflight or "accepted_signals" in preflight:
+                    logger.info(
+                        "Phase E2 PDF preflight [%s] route=%s source=%s %s",
+                        doi, route.name, attempt_diagnostics["location_source"], preflight,
+                    )
+                scraper._download_deadline = scraper._paper_deadline = None
+        raise last_error or PageParseError("No PDF candidate succeeded")
+    except Exception as error:
+        _record_attempt(
+            db, publisher, doi, route, operation, started, error,
+            request_count=getattr(scraper, "source_request_count", 0),
+            response=getattr(error, "pdf_attempt_diagnostics", {}).get("response"),
+        )
+        raise
+
+
+def _stops_publisher_retry(error):
+    return _failure_kind(error) in {
+        "rate_limited", "auth_required", "bot_block", "not_yet_published", "non_research",
+    }
+
+
+def _publisher_cooldown(db, publisher, error):
+    if isinstance(error, SourceRateLimited):
+        pause_publisher(db, publisher, error.seconds)
+    elif _failure_kind(error) == "bot_block":
+        pause_publisher(db, publisher, CFG.PUBLISHER_BOT_RETRY_COOLDOWN_HOURS * 3600)
+    elif _failure_kind(error) == "auth_required":
+        pause_publisher(db, publisher, AUTH_COOLDOWN_SECONDS)
+
+
+def _openalex_pdf_candidates(db, paper, client):
+    doi = paper["doi"]
+    if (client is None or publisher_paused(db, "openalex")
+            or db.fulltext_oa_lookup_deferred(doi)):
+        return []
+    before = getattr(client, "request_count", 0)
+    outcome, reason = "failed", None
+    started = time.monotonic()
+    try:
+        metadata = client.fetch_by_doi(doi)
+    except OpenAlexRateLimited as error:
+        pause_publisher(db, "openalex", error.seconds)
+        outcome, reason = "skipped", "rate_limited"
+        return []
+    except OpenAlexAccessDenied:
+        pause_publisher(db, "openalex", 3600)
+        reason = "auth_required"
+        return []
+    except OpenAlexNotFoundError:
+        outcome, reason = "skipped", "not_found"
+        locations = []
+    except Exception as error:
+        reason = type(error).__name__
+        logger.info("OpenAlex full-text lookup failed [%s]: %s", doi, type(error).__name__)
+        return []
+    else:
+        outcome = "success"
+        locations = metadata.locations or []
+    finally:
+        record_browser_event(
+            db, "E2", paper["publisher"], doi, "openalex_lookup", "http", outcome,
+            failure_kind=reason, proxy_route="openalex",
+            duration_ms=round((time.monotonic() - started) * 1000),
+            request_count=getattr(client, "request_count", 0) - before,
+        )
+    db.add_fulltext_locations(doi, locations)
+    eligible = [item for item in resolve_candidates(db, paper) if eligible_oa_pdf(item)]
+    if not eligible:
+        db.cache_fulltext_oa_miss(doi, time.time() + OA_MISS_SECONDS)
+    return eligible
+
+
+def _hostname(url):
+    try:
+        parts = urlsplit(url or "")
+    except ValueError:
+        return None
+    if parts.scheme in {"http", "https"} and parts.username is None:
+        return parts.hostname
+    return None
+
+
+def _download_open_candidates(db, publisher, paper, candidates, attempted_urls, pace):
+    deadline = time.monotonic() + CFG.PHASE_E2_DOWNLOAD_ATTEMPT_BUDGET_SECONDS
+    domains = set(PUBLISHER_DOMAINS.get(publisher, ()))
+    domains.update(filter(None, (_hostname(paper.get("page_url")), _hostname(paper.get("pdf_url")))))
+    domains.discard("doi.org")
+    domains.discard("dx.doi.org")
+
+    def belongs_to_publisher(host):
+        return any(host == domain or host.endswith("." + domain) for domain in domains)
+
+    def permit_host(host):
+        return not (
+            publisher_paused(db, "pdf:" + host)
+            or (belongs_to_publisher(host) and publisher_paused(db, publisher))
+        )
+
+    last_diagnostics = {}
+    for candidate in sorted(candidates, key=lambda item: item["version"] != "publishedVersion"):
+        url = candidate["url"]
+        hostname = _hostname(url)
+        if url in attempted_urls or not hostname:
+            continue
+        if not permit_host(hostname):
+            last_diagnostics = last_diagnostics or {"failure_kind": "source_cooldown"}
+            continue
+        if not _claim_download(db, paper):
+            return None, {"deferred": True}
+        if not attempted_urls:
+            pace()
+            deadline = time.monotonic() + CFG.PHASE_E2_DOWNLOAD_ATTEMPT_BUDGET_SECONDS
+        attempted_urls.add(url)
+        diagnostics = {
+            "location_source": "openalex",
+            "location_version": candidate["version"],
+            "location_license": candidate.get("license"),
+            "route": "open_http",
+            "requested_url": _diagnostic_url(url),
+        }
+        started = time.monotonic()
+        try:
+            payload = fetch_open_pdf(url, deadline, permit_host, diagnostics)
+        except Exception as error:
+            failure_kind = (
+                "source_cooldown" if isinstance(error, PermissionError)
+                else _failure_kind(error)
+            )
+            last_diagnostics = {**diagnostics, "failure_kind": failure_kind}
+            host = diagnostics.get("origin", hostname)
+            _publisher_cooldown(db, "pdf:" + host, error)
+            if belongs_to_publisher(host):
+                _publisher_cooldown(db, publisher, error)
+            record_browser_event(
+                db, "E2", publisher, paper["doi"], "pdf_download", "http", "failed",
+                failure_kind=failure_kind,
+                duration_ms=round((time.monotonic() - started) * 1000),
+                proxy_route="open_http", request_count=diagnostics.get("request_count", 0),
+                response=diagnostics.get("response"),
+            )
+        else:
+            record_browser_event(
+                db, "E2", publisher, paper["doi"], "pdf_download", "http", "success",
+                duration_ms=round((time.monotonic() - started) * 1000), proxy_route="open_http", request_count=diagnostics.get("request_count", 0),
+            )
+            return payload, diagnostics
+    return None, last_diagnostics
+
+
+def _claim_download(db, paper):
+    if not paper.get("_quota_reserved"):
+        paper["_quota_reserved"] = _reserve_pdf_download(db, paper)
+    return paper["_quota_reserved"]
+
+
+def _publisher_download(
+    db, browser, publisher, paper, routes, candidates, pace, *, discover_after=None,
+):
+    last_error = None
+    attempted_primary_task = False
+    for route in routes:
+        if (route.reason == "task_backend" and not CFG.BROWSER_FALLBACK_ON_TASK_FAILURE
+                and attempted_primary_task):
+            continue
+        try:
+            if discover_after is not None and not candidates:
+                pace()
+                candidate = _resolve_pdf(db, browser, publisher, paper, route)
+                if candidate["url"] in discover_after:
+                    raise MissingPdfCandidate("Publisher page returned an already tried PDF")
+                candidates = [candidate]
+            if not _claim_download(db, paper):
+                return None, {"deferred": True}
+            pace()
+            return _download_candidates(db, browser, publisher, paper, route, candidates)
+        except Exception as error:
+            if _stops_publisher_retry(error):
+                _publisher_cooldown(db, publisher, error)
+                raise
+            attempted_primary_task = attempted_primary_task or browser.scraper is not None
+            last_error = error
+            if discover_after is not None and isinstance(error, PageParseError):
+                break
+    raise last_error or MissingPdfCandidate("No eligible PDF URL available")
+
+
+def _fetch_pdf(db, browser, publisher, paper, routes, has_parse, pace, openalex=None):
+    """Try verified open files and publisher PDFs before a lazy article lookup."""
+    candidates = paper["_pdf_candidates"]
+    known_oa = [item for item in candidates if eligible_oa_pdf(item)]
+    known_published = [item for item in known_oa if item["version"] == "publishedVersion"]
+    attempted_urls = set()
+    result = _download_open_candidates(
+        db, publisher, paper, known_published, attempted_urls, pace,
+    )
+    if result[0] is not None or result[1].get("deferred"):
+        return result
+    open_failure = result[1]
+
+    last_error = None
+    accepted = _is_accepted_url(paper.get("page_url"))
+    publisher_candidates = _select_download_candidates(candidates, paper["pdf_url"])
+    if accepted:
+        logger.info(
+            "Phase E2 PDF preflight [%s] article_url=%s "
+            "accepted_signals=stored_article_url pdf_request_sent=False",
+            paper["doi"], _diagnostic_url(paper["page_url"]),
+        )
+        last_error = AcceptedPaperError("Accepted Paper has no publisher PDF")
+    if publisher_candidates and not accepted and not publisher_paused(db, publisher):
+        try:
+            return _publisher_download(
+                db, browser, publisher, paper, routes, publisher_candidates, pace,
+            )
+        except Exception as error:
+            last_error = error
+            attempted_urls.update(item["url"] for item in publisher_candidates)
+
+    candidates = (
+        [item for item in known_oa if item["version"] == "acceptedVersion"]
+        if known_oa else _openalex_pdf_candidates(db, paper, openalex)
+    )
+    result = _download_open_candidates(db, publisher, paper, candidates, attempted_urls, pace)
+    if result[0] is not None or result[1].get("deferred"):
+        return result
+    open_failure = result[1] or open_failure
+
+    previous_status = getattr(last_error, "pdf_attempt_diagnostics", {}).get("http_status")
+    needs_publisher_pdf = not paper.get("pdf_url") or previous_status in (404, 410)
+    if (has_parse and paper.get("page_url") and needs_publisher_pdf
+            and not publisher_paused(db, publisher)
+            and not (last_error and _stops_publisher_retry(last_error))):
+        return _publisher_download(
+            db, browser, publisher, paper, routes, (), pace, discover_after=attempted_urls,
+        )
+    if last_error:
+        raise last_error
+    if open_failure:
+        if open_failure.get("failure_kind") in {"rate_limited", "source_cooldown"}:
+            return None, open_failure
+        error = RuntimeError("Open-access candidate did not return a usable PDF")
+        error.pdf_attempt_diagnostics = open_failure
+        raise error
+    if publisher_paused(db, publisher):
+        return None, {"deferred": True}
+    raise MissingPdfCandidate("No eligible PDF URL available")
+
+
+def _paper_directory(doi):
+    """Map a DOI to its existing MinerU output directory."""
+    return MINERU_OUTPUT_DIR / pdf_directory_name(doi)
+
+
+def _record_download_result(db, status):
+    recorder = getattr(type(db), "record_run_counter", None)
+    if recorder is not None:
+        recorder(db, "pdf_download", status)
 
 
 def phase_e2_mineru(db):
@@ -261,594 +589,146 @@ def phase_e2_mineru(db):
     Parameters
     ----------
     db : DatabaseClient
+        Database used for candidate lookup, quotas and outcomes.
     """
     logger.info("--- Phase E2: MinerU PDF parsing ---")
-    if CFG.SKIP_PHASE_E2:
-        logger.info("Phase E2: SKIP_PHASE_E2=True, skipping")
+    if CFG.SKIP_PHASE_E2 or not CFG.MINERU_TOKEN:
+        logger.info("Phase E2 disabled or MINERU_TOKEN is missing")
         return
-
-    if not CFG.MINERU_TOKEN:
-        logger.info("Phase E2: MINERU_TOKEN not configured, skipping")
-        return
-
-    papers_with_pdf = db.get_relevance_screen_candidates(
-        require_pdf_url=False,
-    )
-    if not papers_with_pdf:
+    papers = db.get_relevance_screen_candidates(require_pdf_url=False)
+    if not papers:
         logger.info("Phase E2: no PDFs pending")
         return
 
-    logger.info(f"Phase E2: {len(papers_with_pdf)} PDFs pending")
-
-    # Reserve quota before launching any browser. Existing valid local PDFs
-    # do not consume quota; failed network attempts do.
-    reserved = []
-    skipped_count = 0
-    deferred_count = 0
-    for paper in papers_with_pdf:
-        candidates = resolve_candidates(db, paper)
+    groups = {}
+    for paper in papers:
         paper = dict(paper)
-        paper["_pdf_candidates"] = candidates
-        safe_doi = paper["doi"].replace("/", "_").replace("\\", "_").replace("..", "_")
-        local_pdf = MINERU_OUTPUT_DIR / safe_doi / "paper.pdf"
-        if _is_valid_pdf_file(local_pdf):
-            reserved.append(dict(paper, _quota_reserved=False, _local_pdf=True))
-            continue
-        # Papers without a URL may still obtain one through the delayed
-        # publisher page resolver below.  Do not reserve quota yet.
-        if not paper["pdf_url"]:
-            if _is_accepted_url(paper.get("page_url")):
-                db.update_mineru_error(
-                    paper["doi"], "not_yet_published: Accepted Paper",
-                    FetchStatus.SKIPPED.value, str(datetime.now()),
-                )
-                skipped_count += 1
-                logger.info("Phase E2 skipped [%s]: not_yet_published", paper["doi"])
-                continue
-            reserved.append(dict(paper, _quota_reserved=False))
-            continue
-        if _reserve_pdf_download(db, paper):
-            reserved.append(dict(paper, _quota_reserved=True))
-        else:
-            deferred_count += 1
-
-    papers_with_pdf = reserved
-    if not papers_with_pdf:
-        logger.info(
-            "Phase E2 done: 0 success, 0 failed, %d skipped, %d deferred",
-            skipped_count, deferred_count,
-        )
-        return
-
+        publisher = paper["publisher"] or "__unknown__"
+        paper["_pdf_candidates"] = resolve_candidates(db, paper)
+        groups.setdefault(publisher, []).append(paper)
     parser = MinerUParser(CFG.MINERU_TOKEN)
-
-    # Group papers by publisher for per-publisher scraper with proper proxy
-    papers_by_publisher = {}
-    for p in papers_with_pdf:
-        publisher = p["publisher"] or "__unknown__"
-        papers_by_publisher.setdefault(
-            (publisher, bool(p.get("_local_pdf"))), [],
-        ).append(dict(p))
-
-    success_count = 0
-    failed_count = 0
-
-    for (publisher, local_only), group in papers_by_publisher.items():
-        next_download_at = 0.0
-        downloader = None
-        # 使用独立 session 目录，不碰 publisher 主缓存
-        dl_dir = BROWSER_SESSION_DIR / "mineru_download" / publisher
-        if not local_only:
-            dl_dir.mkdir(parents=True, exist_ok=True)
-
-        # 从 SCRAPER_MAP 获取 scraper 类
-        scraper_config = SCRAPER_MAP.get(publisher)
-        scraper_class = scraper_config[0] if scraper_config else None
-
-        # 如 publisher 启用了 skip_phase_c_if_crossref_abstract，则需使用
-        # 具体 Scraper 类（有 parse_page() 能力）做延迟页面访问补齐 pdf_url。
-        # 其他 publisher 使用 BasePublisherScraper（无 parse_page() 开销）。
-        has_parse = (
-            scraper_class
-            and bool(getattr(
-                CFG, "PUBLISHER_SKIP_IF_CROSSREF_ABSTRACT", True,
-            ))
-            and getattr(
-                scraper_class, "skip_phase_c_if_crossref_abstract", True,
-            )
+    counts = dict(success=0, failed=0, skipped=0, deferred=0)
+    openalex = None
+    if CFG.OPENALEX_ENABLED and callable(getattr(type(db), "fulltext_oa_lookup_deferred", None)):
+        openalex = OpenAlexClient(
+            api_key=CFG.OPENALEX_API_KEY, timeout=CFG.OPENALEX_TIMEOUT,
+            max_retries=CFG.OPENALEX_MAX_ATTEMPTS,
+            requests_per_second=CFG.OPENALEX_REQUESTS_PER_SECOND,
+            backoff_max_seconds=CFG.OPENALEX_BACKOFF_MAX_SECONDS,
         )
-        downloader_class = scraper_class if has_parse else BasePublisherScraper
-
-        # Source-specific routes apply to every visit to that source.  In
-        # particular, E2's lazy Optica page fetch needs the same regional
-        # route as Phase C before it can discover or download a PDF.
-        proxy = scraper_config[2] if scraper_config else None
-
-        if not local_only:
-            logger.info(f"Phase E2: launching browser for '{publisher}' ({len(group)} papers)")
+    try:
+        for publisher, group in groups.items():
+            config = SCRAPER_MAP.get(publisher)
+            scraper_class = config[0] if config else None
+            has_parse = bool(
+                scraper_class and CFG.PUBLISHER_SKIP_IF_CROSSREF_ABSTRACT
+                and getattr(scraper_class, "skip_phase_c_if_crossref_abstract", True)
+            )
+            browser = _DownloadBrowser(publisher, scraper_class if has_parse else BasePublisherScraper)
+            routes = access_routes("E2", source_proxy(publisher))
             try:
-                downloader = _launch_downloader(
-                    db, publisher, downloader_class, dl_dir, proxy,
-                )
-                logger.info(f"Phase E2: browser ready for '{publisher}'")
-            except Exception as e:
-                logger.error(f"Phase E2: browser launch failed for '{publisher}': {e}")
-                for paper in group:
-                    db.update_mineru_error(
-                        paper["doi"], f"Browser launch failed: {e}"[:500],
-                        FetchStatus.FAILED.value, str(datetime.now()),
-                    )
-                    if paper.get("_quota_reserved"):
-                        db.finish_fulltext_download(paper["doi"], "failed", str(e)[:500])
-                    failed_count += 1
-                try:
-                    downloader.close()
-                except Exception:
-                    pass
-                continue
+                _process_group(db, parser, publisher, group, browser, routes, has_parse, counts, openalex)
+            finally:
+                browser.close()
+    finally:
+        if openalex is not None:
+            openalex.close()
+        close_parser = getattr(parser, "close", None)
+        if callable(close_parser):
+            close_parser()
+    logger.info(
+        "Phase E2 done: %(success)d success, %(failed)d failed, "
+        "%(skipped)d skipped, %(deferred)d deferred", counts,
+    )
 
-        # ── 延迟页面访问：补齐 Phase C 跳过导致的缺失 pdf_url ──
-        # 仅对启用了 skip_phase_c_if_crossref_abstract 的 publisher 执行：
-        # 浏览器已启动，用 parse_page() 提取 citation_pdf_url 后写回 DB。
-        lazy_pending = [
-            p for p in group
-            if not p["pdf_url"]
-            and not (
-                getattr(scraper_class, "prefer_known_pdf_candidates", False)
-                and any(
-                    is_probable_pdf_url(candidate.get("url"))
-                    for candidate in p.get("_pdf_candidates", [])
-                )
-            )
-            and not _is_valid_pdf_file(
-                MINERU_OUTPUT_DIR
-                / p["doi"].replace("/", "_").replace("\\", "_")
-                .replace("..", "_")
-                / "paper.pdf"
-            )
-        ] if has_parse and not local_only else []
-        if lazy_pending:
-            logger.info(
-                f"{publisher}: lazy page fetch for {len(lazy_pending)} papers"
-            )
-            for paper in lazy_pending:
-                doi = paper["doi"]
-                page_url = paper["page_url"]
-                if not page_url:
-                    continue
-                try:
-                    started = time.monotonic()
-                    downloader.fetch_page(page_url, timeout=30000)
-                    parsed = downloader.parse_page()
-                    if parsed and parsed.pdf_url:
-                        db.update_publisher_pdf_url(doi, parsed.pdf_url)
-                        paper["pdf_url"] = parsed.pdf_url
-                        paper["_pdf_candidates"] = [{
-                            "url": parsed.pdf_url,
-                            "source": "publisher",
-                            "priority": 100,
-                        }]
-                        logger.info(
-                            f"Lazy fetch OK: {doi} → {parsed.pdf_url}"
-                        )
-                        record_browser_event(
-                            db,
-                            "E2", publisher, doi, "lazy_page_fetch",
-                            downloader.browser_backend, "success",
-                            duration_ms=round(
-                                (time.monotonic() - started) * 1000
-                            ),
-                            **_fallback_event_fields(downloader),
-                        )
-                    else:
-                        raise RuntimeError(
-                            f"Lazy fetch returned no pdf_url for {doi}"
-                        )
-                except Exception as e:
-                    _save_e2_error_html(
-                        downloader, page_url, doi, "lazy_page_fetch",
-                    )
-                    record_browser_event(
-                        db,
-                        "E2", publisher, doi, "lazy_page_fetch",
-                        downloader.browser_backend, "failed",
-                        failure_kind=type(e).__name__,
-                        error=format_error_for_record(e),
-                        duration_ms=round(
-                            (time.monotonic() - started) * 1000
-                        ),
-                        **_fallback_event_fields(downloader),
-                    )
-                    logger.warning(
-                        f"Lazy fetch failed [{doi}]: {e}"
-                    )
-                    if (
-                        CFG.BROWSER_FALLBACK_ON_TASK_FAILURE
-                        and downloader.browser_backend
-                        != CFG.BROWSER_FALLBACK_BACKEND
-                    ):
-                        downloader, fallback_launch_error = (
-                            _switch_downloader_backend(
-                                db, publisher, downloader, downloader_class,
-                                dl_dir, proxy, CFG.BROWSER_FALLBACK_BACKEND,
-                            )
-                        )
-                        if fallback_launch_error is not None:
-                            logger.warning(
-                                "Fallback browser launch failed [%s]: %s",
-                                doi,
-                                fallback_launch_error,
-                            )
-                        else:
-                            fallback_started = time.monotonic()
-                            try:
-                                downloader.fetch_page(
-                                    page_url, timeout=30000,
-                                )
-                                parsed = downloader.parse_page()
-                                if not parsed or not parsed.pdf_url:
-                                    raise RuntimeError(
-                                        "Fallback lazy fetch returned no pdf_url"
-                                    )
-                                db.update_publisher_pdf_url(doi, parsed.pdf_url)
-                                paper["pdf_url"] = parsed.pdf_url
-                                paper["_pdf_candidates"] = [{
-                                    "url": parsed.pdf_url,
-                                    "source": "publisher",
-                                    "priority": 100,
-                                }]
-                                record_browser_event(
-                                    db,
-                                    "E2", publisher, doi, "lazy_page_fetch",
-                                    downloader.browser_backend,
-                                    "success",
-                                    duration_ms=round(
-                                        (time.monotonic() - fallback_started)
-                                        * 1000
-                                    ), is_fallback=True,
-                                    fallback_kind="task_backend",
-                                    retry_index=1,
-                                )
-                            except Exception as fallback_error:
-                                _save_e2_error_html(
-                                    downloader, page_url, doi,
-                                    "lazy_page_fetch_fallback",
-                                )
-                                record_browser_event(
-                                    db,
-                                    "E2", publisher, doi, "lazy_page_fetch",
-                                    downloader.browser_backend,
-                                    "failed",
-                                    failure_kind=type(fallback_error).__name__,
-                                    error=format_error_for_record(fallback_error),
-                                    duration_ms=round(
-                                        (time.monotonic() - fallback_started)
-                                        * 1000
-                                    ), is_fallback=True,
-                                    fallback_kind="task_backend",
-                                    retry_index=1,
-                                )
-                downloader.page.wait_for_timeout(3000)
+
+def _process_group(db, parser, publisher, group, browser, routes, has_parse, counts, openalex=None):
+    """Process papers sequentially, pacing publisher access between papers."""
+    next_access_at = 0.0
+    for paper in group:
+        doi = paper["doi"]
+        timestamp = str(datetime.now())
+        directory = _paper_directory(doi)
+        pdf_path = directory / "paper.pdf"
+        local_pdf = _is_valid_pdf_file(pdf_path)
+        started_network = False
+        operation = "PDF download"
+        diagnostics = {}
+
+        def pace():
+            nonlocal started_network
+            if not started_network:
+                remaining = next_access_at - time.monotonic()
+                if remaining > 0:
+                    time.sleep(remaining)
+                started_network = True
 
         try:
-            for paper in group:
-                doi = paper["doi"]
-                pdf_url = paper["pdf_url"]
-                page_url = paper["page_url"]
-                timestamp = str(datetime.now())
-
-                safe_doi = (
-                    doi.replace("/", "_")
-                    .replace("\\", "_")
-                    .replace("..", "_")
+            if local_pdf:
+                _record_download_result(db, "manual" if paper.get("mineru_pdf_manual") else "reused")
+            else:
+                pdf, diagnostics = _fetch_pdf(
+                    db, browser, publisher, paper, routes, has_parse, pace, openalex,
                 )
-                mineru_output_dir = MINERU_OUTPUT_DIR / safe_doi
-                mineru_output_dir.mkdir(parents=True, exist_ok=True)
-                pdf_save_path = mineru_output_dir / "paper.pdf"
-                local_pdf_is_valid = _is_valid_pdf_file(pdf_save_path)
-
-                # A valid manually imported PDF is sufficient; only network
-                # downloads require a URL.
-                candidates = paper.get("_pdf_candidates") or []
-                download_candidates = _select_download_candidates(
-                    candidates, pdf_url, has_parse,
-                )
-                if not pdf_url and not local_pdf_is_valid and not download_candidates:
-                    logger.warning("PDF download failed [%s]: no PDF URL", doi)
-                    db.update_mineru_error(
-                        doi, "No PDF URL available (lazy fetch failed or Phase C returned empty)",
-                        FetchStatus.FAILED.value, timestamp,
-                    )
-                    failed_count += 1
+                if pdf is None:
+                    counts["deferred"] += 1
+                    _record_download_result(db, "deferred")
                     if paper.get("_quota_reserved"):
-                        db.finish_fulltext_download(doi, "failed", "No PDF URL")
-                    continue
-
-                if not local_pdf_is_valid and not paper.get("_quota_reserved"):
-                    if not _reserve_pdf_download(db, paper):
-                        deferred_count += 1
-                        continue
-                    paper["_quota_reserved"] = True
-
-                network_attempted = False
-                operation = "PDF download"
-                try:
-                    # Reuse existing PDF if already downloaded and valid
-                    if local_pdf_is_valid:
-                        logger.info(f"PDF already exists, reusing: {pdf_save_path}")
-                    elif pdf_save_path.exists():
-                        logger.warning(
-                            "Existing PDF is invalid, re-downloading: %s",
-                            pdf_save_path,
-                        )
-                        pdf_save_path.unlink()
-                    if not pdf_save_path.exists():
-                        remaining_delay = next_download_at - time.monotonic()
-                        if remaining_delay > 0:
-                            time.sleep(remaining_delay)
-                        network_attempted = True
-                        download_errors = []
-                        pdf_bytes = None
-                        candidates = download_candidates or [
-                            {"url": pdf_url, "source": "publisher"}
-                        ]
-                        for candidate in candidates:
-                            candidate_url = candidate.get("url")
-                            if not candidate_url:
-                                continue
-                            try:
-                                download_started = time.monotonic()
-                                logger.info("Downloading PDF: %s ← %s", doi, candidate_url)
-                                candidate_bytes = downloader.download_pdf(
-                                    candidate_url, page_url=page_url,
-                                )
-                                if candidate_bytes and candidate_bytes[:5] == b"%PDF-":
-                                    pdf_bytes = candidate_bytes
-                                    paper["_selected_location"] = candidate
-                                    record_browser_event(
-                                        db,
-                                        "E2", publisher, doi, "pdf_download",
-                                        downloader.browser_backend, "success",
-                                        duration_ms=round(
-                                            (time.monotonic() - download_started)
-                                            * 1000
-                                        ),
-                                        **_fallback_event_fields(downloader),
-                                    )
-                                    break
-                                download_errors.append(
-                                    f"{candidate_url}: invalid PDF content"
-                                )
-                                _save_e2_error_html(
-                                    downloader, candidate_url, doi,
-                                    "pdf_download",
-                                )
-                                record_browser_event(
-                                    db, "E2", publisher, doi, "pdf_download",
-                                    downloader.browser_backend, "failed",
-                                    failure_kind="invalid_pdf",
-                                    error="invalid PDF content",
-                                    duration_ms=round(
-                                        (time.monotonic() - download_started)
-                                        * 1000
-                                    ),
-                                    **_fallback_event_fields(downloader),
-                                )
-                            except Exception as error:
-                                if _failure_kind(error) == "not_yet_published":
-                                    record_browser_event(
-                                        db, "E2", publisher, doi, "pdf_download",
-                                        downloader.browser_backend, "skipped",
-                                        failure_kind="not_yet_published",
-                                        error=format_error_for_record(error),
-                                        **_fallback_event_fields(downloader),
-                                    )
-                                    raise
-                                _save_e2_error_html(
-                                    downloader, candidate_url, doi,
-                                    "pdf_download",
-                                )
-                                record_browser_event(
-                                    db,
-                                    "E2", publisher, doi, "pdf_download",
-                                    downloader.browser_backend, "failed",
-                                    failure_kind=_failure_kind(error),
-                                    error=format_error_for_record(error),
-                                    duration_ms=round(
-                                        (time.monotonic() - download_started)
-                                        * 1000
-                                    ),
-                                    **_fallback_event_fields(downloader),
-                                )
-                                download_errors.append(f"{candidate_url}: {error}")
-                        if (
-                            not pdf_bytes
-                            and CFG.BROWSER_FALLBACK_ON_TASK_FAILURE
-                            and downloader.browser_backend
-                            != CFG.BROWSER_FALLBACK_BACKEND
-                        ):
-                            downloader, fallback_launch_error = (
-                                _switch_downloader_backend(
-                                    db, publisher, downloader, downloader_class,
-                                    dl_dir, proxy, CFG.BROWSER_FALLBACK_BACKEND,
-                                )
-                            )
-                            if fallback_launch_error is not None:
-                                download_errors.append(
-                                    "fallback launch: "
-                                    f"{fallback_launch_error}"
-                                )
-                            else:
-                                for candidate in candidates:
-                                    candidate_url = candidate.get("url")
-                                    if not candidate_url:
-                                        continue
-                                    download_started = time.monotonic()
-                                    try:
-                                        candidate_bytes = downloader.download_pdf(
-                                            candidate_url, page_url=page_url,
-                                        )
-                                        if candidate_bytes and candidate_bytes[:5] == b"%PDF-":
-                                            pdf_bytes = candidate_bytes
-                                            paper["_selected_location"] = candidate
-                                            record_browser_event(
-                                                db,
-                                                "E2", publisher, doi,
-                                                "pdf_download",
-                                                downloader.browser_backend,
-                                                "success",
-                                                duration_ms=round(
-                                                    (time.monotonic()
-                                                     - download_started) * 1000
-                                                ), is_fallback=True,
-                                                fallback_kind="task_backend",
-                                                retry_index=1,
-                                            )
-                                            break
-                                        record_browser_event(
-                                            db,
-                                            "E2", publisher, doi,
-                                            "pdf_download",
-                                            downloader.browser_backend,
-                                            "failed",
-                                            failure_kind="invalid_pdf",
-                                            error="invalid PDF content",
-                                            duration_ms=round(
-                                                (time.monotonic()
-                                                 - download_started) * 1000
-                                            ), is_fallback=True,
-                                            fallback_kind="task_backend",
-                                            retry_index=1,
-                                        )
-                                        download_errors.append(
-                                            "fallback "
-                                            f"{candidate_url}: invalid PDF content"
-                                        )
-                                        _save_e2_error_html(
-                                            downloader, candidate_url, doi,
-                                            "pdf_download_fallback",
-                                        )
-                                    except Exception as error:
-                                        if _failure_kind(error) == "not_yet_published":
-                                            record_browser_event(
-                                                db, "E2", publisher, doi, "pdf_download",
-                                                downloader.browser_backend, "skipped",
-                                                failure_kind="not_yet_published",
-                                                error=format_error_for_record(error),
-                                                **_fallback_event_fields(downloader),
-                                            )
-                                            raise
-                                        _save_e2_error_html(
-                                            downloader, candidate_url, doi,
-                                            "pdf_download_fallback",
-                                        )
-                                        record_browser_event(
-                                            db,
-                                            "E2", publisher, doi,
-                                            "pdf_download",
-                                            downloader.browser_backend,
-                                            "failed",
-                                            failure_kind=_failure_kind(error),
-                                            error=format_error_for_record(error),
-                                            duration_ms=round(
-                                                (time.monotonic()
-                                                 - download_started) * 1000
-                                            ), is_fallback=True,
-                                            fallback_kind="task_backend",
-                                            retry_index=1,
-                                        )
-                                        download_errors.append(
-                                            f"fallback {candidate_url}: {error}"
-                                        )
-                        if not pdf_bytes:
-                            raise RuntimeError("; ".join(download_errors)[:500] or
-                                               "No PDF candidate succeeded")
-
-                        pdf_save_path.write_bytes(pdf_bytes)
-                        logger.info(f"PDF saved ({len(pdf_bytes)} bytes): {pdf_save_path}")
-                        del pdf_bytes  # 释放 PDF 原始字节，避免堆积在内存中
-
-                    operation = "MinerU parsing"
-                    mineru_output_dir = parser.parse_pdf(
-                        pdf_save_path, output_dir=mineru_output_dir,
-                    )
-                    full_md_path = mineru_output_dir / "full.md"
-
-                    if full_md_path.exists():
-                        rel_dir = str(mineru_output_dir.relative_to(MINERU_OUTPUT_DIR.parent))
-                        db.update_mineru_result(
-                            doi, "", rel_dir,
-                            FetchStatus.SUCCESS.value, timestamp,
-                        )
-                        success_count += 1
-                        if paper.get("_quota_reserved"):
-                            diagnostics = dict(
-                                getattr(downloader, "last_download_diagnostics", {})
-                            )
-                            diagnostics.update({
-                                "location_source": (paper.get(
-                                    "_selected_location", {}
-                                ).get("source", "publisher")),
-                                "failure_kind": None,
-                            })
-                            db.finish_fulltext_download(
-                                doi, "success", details=diagnostics,
-                            )
-                        logger.info(f"MinerU success: {doi} ({full_md_path.stat().st_size} bytes)")
-                    else:
-                        raise RuntimeError("MinerU output missing full.md")
-
-                except Exception as e:
-                    failure_kind = _failure_kind(e)
-                    if failure_kind == "not_yet_published":
-                        skipped_count += 1
-                        logger.info("Phase E2 skipped [%s]: %s", doi, e)
-                    else:
-                        logger.warning("%s failed [%s]: %s", operation, doi, e)
-                    terminal_status = (
-                        FetchStatus.SKIPPED.value
-                        if failure_kind == "not_yet_published"
-                        else FetchStatus.FAILED.value
-                    )
-                    db.update_mineru_error(
-                        doi, format_error_for_record(e), terminal_status, timestamp,
-                    )
-                    if terminal_status == FetchStatus.FAILED.value:
-                        failed_count += 1
-                    if paper.get("_quota_reserved"):
-                        diagnostics = dict(
-                            getattr(downloader, "last_download_diagnostics", {})
-                        )
-                        diagnostics.update({
-                            "location_source": (paper.get(
-                                "_selected_location", {}
-                            ).get("source", "publisher")),
-                            "failure_kind": failure_kind,
-                        })
                         db.finish_fulltext_download(
-                            doi,
-                            "skipped" if failure_kind == "not_yet_published"
-                            else "failed",
-                            format_error_for_record(e), diagnostics,
+                            doi, "skipped", "Source cooldown", details=diagnostics,
                         )
-
-                if network_attempted:
-                    next_download_at = time.monotonic() + random.uniform(
-                        CFG.FULLTEXT_DOWNLOAD_DELAY_MIN,
-                        CFG.FULLTEXT_DOWNLOAD_DELAY_MAX,
-                    )
-
+                    continue
+                installed = store_pdf_if_missing(pdf_path, BytesIO(pdf))
+                if installed:
+                    logger.info("PDF saved (%d bytes): %s", len(pdf), pdf_path)
+                _record_download_result(db, "success" if installed else "reused")
+                if paper.get("_quota_reserved"):
+                    if installed:
+                        db.finish_fulltext_download(doi, "success", details=diagnostics)
+                    else:
+                        db.finish_fulltext_download(doi, "skipped", "Local PDF already present")
+                    paper["_quota_reserved"] = False
+            operation = "MinerU parsing"
+            output_dir = parser.parse_pdf(pdf_path, output_dir=directory)
+            full_md_path = output_dir / "full.md"
+            if not full_md_path.exists():
+                raise RuntimeError("MinerU output missing full.md")
+            rel_dir = str(output_dir.relative_to(MINERU_OUTPUT_DIR.parent))
+            db.update_mineru_result(doi, "", rel_dir, FetchStatus.SUCCESS.value, timestamp)
+            counts["success"] += 1
+            logger.info("MinerU success: %s (%d bytes)", doi, full_md_path.stat().st_size)
+        except SourceRateLimited as error:
+            pause_publisher(db, publisher, error.seconds)
+            logger.warning("Phase E2 %s paused for %.0fs after HTTP 429", publisher, error.seconds)
+            counts["deferred"] += 1
+            _record_download_result(db, "deferred")
+            if paper.get("_quota_reserved"):
+                db.finish_fulltext_download(
+                    doi, "skipped", "Publisher HTTP 429",
+                    getattr(error, "pdf_attempt_diagnostics", None),
+                )
+        except Exception as error:
+            failure_kind = _failure_kind(error)
+            status = "skipped" if failure_kind in ("not_yet_published", "non_research") else "failed"
+            message = format_error_for_record(error)
+            if status == "skipped":
+                logger.info("Phase E2 skipped [%s]: %s", doi, error)
+            else:
+                logger.warning("%s failed [%s]: %s", operation, doi, error)
+            db.update_mineru_error(doi, message, status, timestamp)
+            counts[status] += 1
+            if operation == "PDF download":
+                _record_download_result(db, status)
+            if paper.get("_quota_reserved"):
+                if not diagnostics:
+                    diagnostics = getattr(error, "pdf_attempt_diagnostics", {})
+                db.finish_fulltext_download(
+                    doi, status, message, {"failure_kind": failure_kind, **diagnostics},
+                )
         finally:
-            if downloader is not None:
-                try:
-                    downloader.close()
-                except Exception:
-                    pass
-
-    close_parser = getattr(parser, "close", None)
-    if close_parser:
-        close_parser()
-    logger.info(
-        "Phase E2 done: %d success, %d failed, %d skipped, %d deferred",
-        success_count, failed_count, skipped_count, deferred_count,
-    )
+            if browser.route is not None and browser.route.reason is not None:
+                browser.close()
+            if started_network:
+                next_access_at = time.monotonic() + random.uniform(
+                    CFG.FULLTEXT_DOWNLOAD_DELAY_MIN, CFG.FULLTEXT_DOWNLOAD_DELAY_MAX,
+                )

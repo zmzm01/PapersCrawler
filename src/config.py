@@ -337,7 +337,11 @@ CFG.NON_RESEARCH_KEYWORDS = [
 # ---------- 爬虫参数 ----------
 CFG.PUBLISHER_PAGE_DELAY_MIN = 3
 CFG.PUBLISHER_PAGE_DELAY_MAX = 5
+# Standalone diagnostics retain their own page timeout.
 CFG.PUBLISHER_PAPER_BUDGET_SECONDS = 180
+CFG.PHASE_C_ATTEMPT_BUDGET_SECONDS = 60
+CFG.PHASE_E2_PAGE_ATTEMPT_BUDGET_SECONDS = 90
+CFG.PHASE_E2_DOWNLOAD_ATTEMPT_BUDGET_SECONDS = 120
 CFG.PUBLISHER_PREWARM_BUDGET_SECONDS = 30
 CFG.PUBLISHER_NAVIGATION_TIMEOUT_SECONDS = 30
 CFG.PUBLISHER_MAX_CONSECUTIVE_FAILURES = 3
@@ -680,7 +684,9 @@ def _apply_settings(settings):
     CFG.PUBLISHER_PAGE_DELAY_MIN = ps.get("page_delay_min", CFG.PUBLISHER_PAGE_DELAY_MIN)
     CFG.PUBLISHER_PAGE_DELAY_MAX = ps.get("page_delay_max", CFG.PUBLISHER_PAGE_DELAY_MAX)
     for key, attribute in (
-        ("paper_budget_seconds", "PUBLISHER_PAPER_BUDGET_SECONDS"),
+        ("phase_c_attempt_budget_seconds", "PHASE_C_ATTEMPT_BUDGET_SECONDS"),
+        ("phase_e2_page_attempt_budget_seconds", "PHASE_E2_PAGE_ATTEMPT_BUDGET_SECONDS"),
+        ("phase_e2_download_attempt_budget_seconds", "PHASE_E2_DOWNLOAD_ATTEMPT_BUDGET_SECONDS"),
         ("prewarm_budget_seconds", "PUBLISHER_PREWARM_BUDGET_SECONDS"),
         ("navigation_timeout_seconds", "PUBLISHER_NAVIGATION_TIMEOUT_SECONDS"),
     ):
@@ -688,16 +694,25 @@ def _apply_settings(settings):
     CFG.PUBLISHER_MAX_CONSECUTIVE_FAILURES = ps.get("max_consecutive_failures", CFG.PUBLISHER_MAX_CONSECUTIVE_FAILURES)
     CFG.PUBLISHER_CHALLENGE_MAX_RELOADS = ps.get("challenge_max_reloads", CFG.PUBLISHER_CHALLENGE_MAX_RELOADS)
     CFG.PUBLISHER_CHALLENGE_RELOAD_WAIT_MS = ps.get("challenge_reload_wait_ms", CFG.PUBLISHER_CHALLENGE_RELOAD_WAIT_MS)
-    cfg_proxy = ps.get("routes", ps.get("proxy", {}))
-    if cfg_proxy:
+    cfg_proxy = ps.get("routes", ps.get("proxy"))
+    if cfg_proxy is not None:
+        if not isinstance(cfg_proxy, dict) or any(
+            not isinstance(route, dict) or not route.get("server")
+            for route in cfg_proxy.values()
+        ):
+            raise ValueError("source_access.routes entries must contain a proxy server")
         CFG.PUBLISHER_PROXY = cfg_proxy
+    for legacy_key in ("paper_budget_seconds", "phase_c_pool"):
+        if legacy_key in ps:
+            logging.getLogger(__name__).warning(
+                "source_access.%s no longer controls production retries; "
+                "use the phase attempt budgets and source routes", legacy_key,
+            )
     fallback_proxy_url = ps.get(
         "fallback_proxy_url", CFG.PUBLISHER_FALLBACK_PROXY_URL,
     )
     CFG.PUBLISHER_FALLBACK_PROXY_URL = str(fallback_proxy_url or "").strip()
     CFG.PHASE_C_POOL = ps.get("phase_c_pool", {"enabled": False})
-    if not isinstance(CFG.PHASE_C_POOL, dict):
-        raise ValueError("source_access.phase_c_pool must be a mapping")
     browser_cfg = ps.get("browser", {})
     if not isinstance(browser_cfg, dict):
         raise ValueError("source_access.browser must be a mapping")

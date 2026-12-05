@@ -5,9 +5,11 @@ Provides run_pipeline() for full execution and run_phases() for selective runs.
 """
 
 import logging
+import sqlite3
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta
+from uuid import uuid4
 
 from config import (
     CFG, load_publishers, load_keywords,
@@ -25,6 +27,7 @@ class PhaseRunResult:
     status: str
     duration_seconds: float
     error: str | None = None
+    failure_kind: str | None = None
 
     def as_dict(self) -> dict:
         """Return a JSON-serializable representation."""
@@ -41,6 +44,8 @@ class PipelineRunResult:
     phase_results: list[PhaseRunResult] = field(default_factory=list)
     metrics: dict = field(default_factory=dict)
     errors: list[str] = field(default_factory=list)
+    run_id: str = field(default_factory=lambda: uuid4().hex)
+    history_metrics: dict = field(default_factory=dict)
 
     @property
     def status(self) -> str:
@@ -61,8 +66,12 @@ class PipelineRunResult:
     def failed_run(cls, mode: str, error: object) -> "PipelineRunResult":
         """Create a result for an exception outside the runner."""
         now = datetime.now()
-        return cls(mode=mode, started_at=now, finished_at=now,
-                   errors=[str(error)])
+        return cls(
+            mode=mode, started_at=now, finished_at=now, errors=[str(error)],
+            phase_results=[PhaseRunResult(
+                "初始化", "failed", 0.0, str(error), type(error).__name__,
+            )],
+        )
 
     def as_dict(self) -> dict:
         """Return a JSON-serializable representation."""
@@ -109,6 +118,7 @@ def _phase_skip_override(phase_key, force):
 
 
 from db.database import DatabaseClient
+from pipeline.run_history import RunHistoryCapture, save_run
 
 from pipeline.phase_a import phase_a_rss, phase_a_crossref
 from pipeline.phase_b import phase_b_crossref
@@ -138,6 +148,8 @@ def run_phases(phase_list=None, force=False, mode="custom"):
     result = PipelineRunResult(mode=mode, started_at=started_at,
                                finished_at=started_at)
     db = None
+    capture = None
+    interrupted = False
     try:
         publishers = load_publishers()
         keywords = load_keywords()
@@ -152,6 +164,12 @@ def run_phases(phase_list=None, force=False, mode="custom"):
         db = DatabaseClient(DB_PATH)
         db.init_db_papers()
         logger.info("Database ready: %s", DB_PATH)
+        if isinstance(getattr(db, "conn", None), sqlite3.Connection):
+            try:
+                capture = RunHistoryCapture(db.conn)
+                db._run_history_capture = capture
+            except sqlite3.Error:
+                logger.warning("Could not start run history capture", exc_info=True)
 
         effective_skip = {
             key: getattr(CFG, _PHASE_KEY_MAP[key]) for key in _PHASE_KEY_MAP
@@ -192,6 +210,8 @@ def run_phases(phase_list=None, force=False, mode="custom"):
                 ))
                 continue
             try:
+                if capture is not None:
+                    capture.phase = key
                 with _phase_skip_override(key, force):
                     func(*args)
             except Exception as error:
@@ -199,16 +219,29 @@ def run_phases(phase_list=None, force=False, mode="custom"):
                              exc_info=True)
                 result.phase_results.append(PhaseRunResult(
                     key, "failed", (datetime.now() - phase_started).total_seconds(),
-                    str(error),
+                    str(error), type(error).__name__,
                 ))
                 result.errors.append(f"Phase {key}: {error}")
             else:
                 result.phase_results.append(PhaseRunResult(
                     key, "success", (datetime.now() - phase_started).total_seconds(),
                 ))
+            finally:
+                if capture is not None:
+                    capture.phase = ""
 
         try:
-            result.metrics = db.get_run_metrics(started_at)
+            if capture is None:
+                result.metrics = db.get_run_metrics(started_at)
+            else:
+                try:
+                    result.history_metrics, result.metrics = capture.collect()
+                    result.metrics["mineru_download_failures"] = db.get_fulltext_download_failures(
+                        (started_at.date() - timedelta(days=13)).isoformat(),
+                    )
+                except sqlite3.Error:
+                    logger.warning("Could not collect run history", exc_info=True)
+                    result.metrics = db.get_run_metrics(started_at)
             item_errors = result.metrics.get("error_samples", [])
             failure_counts = result.metrics.get("failure_counts")
             if failure_counts is None:
@@ -217,7 +250,7 @@ def run_phases(phase_list=None, force=False, mode="custom"):
                     stage = item.get("stage", "unknown")
                     failure_counts[stage] = failure_counts.get(stage, 0) + 1
             for stage, count in failure_counts.items():
-                if not count:
+                if not count or stage in ("A-RSS", "A-CR"):
                     continue
                 summary = f"Phase {stage}: {count} item-level failure(s)"
                 result.errors.append(summary)
@@ -236,18 +269,38 @@ def run_phases(phase_list=None, force=False, mode="custom"):
         result.errors.append(f"初始化: {error}")
         result.phase_results.append(PhaseRunResult(
             "初始化", "failed", (datetime.now() - started_at).total_seconds(),
-            str(error),
+            str(error), type(error).__name__,
         ))
+    except BaseException:
+        interrupted = True
+        raise
     finally:
+        result.finished_at = datetime.now()
+        if not interrupted and isinstance(getattr(db, "conn", None), sqlite3.Connection):
+            try:
+                save_run(db.conn, result)
+            except Exception:
+                logger.warning("Could not save run history", exc_info=True)
+        elif db is None and not interrupted:
+            persist_failed_run(result)
         if db is not None:
             db.close()
-        result.finished_at = datetime.now()
     logger.info("Pipeline finished with status: %s", result.status)
     if result.errors:
         logger.info("Pipeline status reasons: %s", "; ".join(result.errors))
     return result
 
  
+def persist_failed_run(result):
+    """Persist a caught failure that occurred before the runner could open SQLite."""
+    try:
+        with DatabaseClient(DB_PATH) as db:
+            db.init_db_papers()
+            save_run(db.conn, result)
+    except Exception:
+        logger.warning("Could not save startup failure history", exc_info=True)
+
+
 def run_pipeline(force=False, run_all=False):
     """Run the full pipeline (equivalent to old main()).
 

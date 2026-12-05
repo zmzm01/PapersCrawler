@@ -502,7 +502,7 @@ def test_phase_c_fallback_proxy_recovers(monkeypatch):
 
         def __init__(self, fallback=False):
             self.fallback = fallback
-            self.html = "<title>captcha</title> cf-ray"
+            self.html = ""
             self.page_url = "fallback"
 
         def prewarm(self):
@@ -510,17 +510,17 @@ def test_phase_c_fallback_proxy_recovers(monkeypatch):
 
         def fetch_page(self, url, timeout):
             if not self.fallback:
-                raise RuntimeError("blocked")
+                raise ConnectionError("route unavailable")
 
         def parse_page(self):
             if not self.fallback:
-                raise RuntimeError("blocked")
+                raise ConnectionError("route unavailable")
             return Paper(doi="10/fallback", title="ok", abstract="a")
 
         def close(self):
             return None
 
-    def fake_create(_publisher, proxy_override=None):
+    def fake_create(_publisher, proxy_override=None, **kwargs):
         calls.append(proxy_override)
         return FakeScraper(fallback=proxy_override is not None)
 
@@ -562,11 +562,11 @@ def test_phase_c_fallback_proxy_recovers(monkeypatch):
     monkeypatch.setattr(phase_c.time, "sleep", lambda *args: None)
     database = FakeDB()
     phase_c.phase_c_publisher(database, [{"publisher": "fake", "enabled": True}])
-    assert calls == [None, {"server": "http://proxy"}, None]
+    assert calls == [None, {"server": "http://proxy"}]
     assert database.actions
 
 
-def test_phase_c_retains_fallback_when_primary_restore_fails(monkeypatch):
+def test_phase_c_retries_fallback_after_the_next_primary_launch_fails(monkeypatch):
     """A failed primary restore must not strand later papers."""
     papers = [
         {"doi": "10/one", "page_url": "u1", "title": "one",
@@ -595,12 +595,13 @@ def test_phase_c_retains_fallback_when_primary_restore_fails(monkeypatch):
                 raise RuntimeError("primary blocked")
 
         def parse_page(self):
-            return Paper(title="ok", abstract="abstract")
+            return Paper(doi="10/one" if self.page_url == "u1" else "10/two",
+                         title="ok", abstract="abstract")
 
         def close(self):
             return None
 
-    def fake_create(_publisher, proxy_override=None, browser_backend=None):
+    def fake_create(_publisher, proxy_override=None, browser_backend=None, **kwargs):
         nonlocal default_launches
         del proxy_override
         if browser_backend == "cloakbrowser":
@@ -665,7 +666,7 @@ def test_phase_c_retains_fallback_when_primary_restore_fails(monkeypatch):
         for args, kwargs in database.browser_events
         if args[2] == "10/two" and args[5] == "success"
     )
-    assert second_paper_success["fallback_kind"] == "launch_backend"
+    assert second_paper_success["fallback_kind"] == "task_backend"
 
 
 def test_phase_e2_lazy_fallback_launch_failure_is_isolated(monkeypatch,
@@ -737,96 +738,39 @@ def test_phase_e2_lazy_fallback_launch_failure_is_isolated(monkeypatch,
     assert database.errors[0][0] == "10/lazy"
 
 
-def test_phase_e2_backend_switch_closes_primary_before_fallback(monkeypatch,
-                                                                 tmp_path):
-    """E2 must not nest Cloakbrowser inside an active Camoufox manager."""
+def test_phase_e2_browser_switch_closes_current_context(monkeypatch, tmp_path):
+    """E2 finishes the active browser manager before opening another."""
+    import time
+    from pipeline.access import AccessRoute
+
     events = []
 
-    class FakeDownloader:
-        def __init__(self, backend):
-            self.browser_backend = backend
-
-        def close(self):
-            events.append(f"close:{self.browser_backend}")
-
-    primary = FakeDownloader("camoufox")
-
-    def fake_launch(*_args, preferred_backend=None, **_kwargs):
-        events.append(f"launch:{preferred_backend}")
-        assert events[-2] == "close:camoufox"
-        return FakeDownloader(preferred_backend)
-
-    monkeypatch.setattr(phase_e2, "_launch_downloader", fake_launch)
-
-    active, launch_error = phase_e2._switch_downloader_backend(
-        object(), "aps", primary, FakeDownloader, tmp_path, None,
-        "cloakbrowser",
-    )
-
-    assert active.browser_backend == "cloakbrowser"
-    assert launch_error is None
-    assert events == ["close:camoufox", "launch:cloakbrowser"]
-
-
-def test_phase_e2_backend_switch_restores_primary_after_failure(monkeypatch,
-                                                                 tmp_path):
-    """A failed fallback launch must leave a usable primary downloader."""
-    events = []
-
-    class FakeDownloader:
-        def __init__(self, backend):
-            self.browser_backend = backend
-
-        def close(self):
-            events.append(f"close:{self.browser_backend}")
-
-    def fake_launch(*_args, preferred_backend=None, **_kwargs):
-        events.append(f"launch:{preferred_backend}")
-        if preferred_backend == "cloakbrowser":
-            raise RuntimeError("fallback unavailable")
-        return FakeDownloader(preferred_backend)
-
-    monkeypatch.setattr(phase_e2, "_launch_downloader", fake_launch)
-    monkeypatch.setattr(
-        phase_e2.CFG, "BROWSER_PRIMARY_BACKEND", "camoufox",
-    )
-
-    active, launch_error = phase_e2._switch_downloader_backend(
-        object(), "aps", FakeDownloader("camoufox"), FakeDownloader,
-        tmp_path, None, "cloakbrowser",
-    )
-
-    assert active.browser_backend == "camoufox"
-    assert str(launch_error) == "fallback unavailable"
-    assert events == [
-        "close:camoufox", "launch:cloakbrowser", "launch:camoufox",
-    ]
-
-
-def test_phase_e2_downloader_tracks_persistent_fallback(monkeypatch, tmp_path):
-    """A launched fallback remains identifiable for later audit events."""
-    class FakeDownloader:
-        def __init__(self, _directory):
-            self.browser_backend = None
+    class Downloader:
+        def __init__(self, directory):
+            self.directory = directory
 
         def start_browser(self, _proxy, backend=None):
-            self.browser_backend = backend
+            self.backend = backend
+            events.append(f"launch:{backend}")
+            if backend == "cloakbrowser":
+                raise RuntimeError("fallback unavailable")
 
         def close(self):
-            return None
+            events.append(f"close:{self.backend}")
 
-    monkeypatch.setattr(phase_e2.CFG, "BROWSER_PRIMARY_BACKEND", "camoufox")
-    monkeypatch.setattr(
-        phase_e2.CFG, "BROWSER_FALLBACK_BACKEND", "cloakbrowser",
-    )
-
-    downloader = phase_e2._launch_downloader(
-        object(), "aps", FakeDownloader, tmp_path, None,
-        preferred_backend="cloakbrowser",
-    )
-
-    assert downloader.browser_backend == "cloakbrowser"
-    assert phase_e2._is_fallback_downloader(downloader)
+    monkeypatch.setattr(phase_e2, "BROWSER_SESSION_DIR", tmp_path)
+    browser = phase_e2._DownloadBrowser("aps", Downloader)
+    primary = AccessRoute("camoufox", None, "direct")
+    fallback = AccessRoute("cloakbrowser", None, "direct", "task_backend")
+    browser.open(primary, time.monotonic() + 10)
+    with pytest.raises(RuntimeError, match="fallback unavailable"):
+        browser.open(fallback, time.monotonic() + 10)
+    browser.open(primary, time.monotonic() + 10)
+    browser.close()
+    assert events == [
+        "launch:camoufox", "close:camoufox", "launch:cloakbrowser",
+        "close:cloakbrowser", "launch:camoufox", "close:camoufox",
+    ]
 
 
 def test_phase_e2_validation_and_early_exits(monkeypatch, tmp_path):
@@ -981,6 +925,7 @@ def test_phase_e2_download_parse_success_and_failures(monkeypatch, tmp_path):
 def test_phase_e2_uses_source_specific_route(monkeypatch, tmp_path):
     """E2 must use a source's configured primary route for PDF access."""
     route = {"server": "http://optica-proxy.example:7890"}
+    monkeypatch.setattr(phase_e2.CFG, "PUBLISHER_PROXY", {"optica": route})
     browser_proxies = []
 
     class FakeDB:

@@ -11,8 +11,11 @@ import requests
 from config import CFG
 from common import format_error_for_record
 from db.database import DatabaseClient, FetchStatus
+from pipeline.access import pause_publisher, publisher_paused
 from sources.crossref import CrossrefClient, NotFoundError
-from sources.openalex import OpenAlexClient, OpenAlexNotFoundError
+from sources.openalex import (
+    OpenAlexAccessDenied, OpenAlexClient, OpenAlexNotFoundError, OpenAlexRateLimited,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -45,6 +48,9 @@ def _fetch_openalex_fallbacks(db, fallback_tasks):
                 len(fallback_tasks),
             )
         return
+    if publisher_paused(db, "openalex"):
+        logger.info("OpenAlex metadata fallback deferred by source cooldown")
+        return
     counts = {"complete": 0, "incomplete": 0, "not_found": 0, "failed": 0}
     client = OpenAlexClient(
         api_key=CFG.OPENALEX_API_KEY,
@@ -59,6 +65,15 @@ def _fetch_openalex_fallbacks(db, fallback_tasks):
             max_concurrency=CFG.OPENALEX_MAX_CONCURRENCY,
             return_errors=True,
         )
+        cooldown = max(
+            (error.seconds for error in errors_by_doi.values()
+             if isinstance(error, OpenAlexRateLimited)),
+            default=0,
+        )
+        if cooldown:
+            pause_publisher(db, "openalex", cooldown)
+        if any(isinstance(error, OpenAlexAccessDenied) for error in errors_by_doi.values()):
+            pause_publisher(db, "openalex", 3600)
         for doi, timestamp in fallback_tasks:
             metadata = metadata_by_doi.get(doi)
             if metadata is not None:

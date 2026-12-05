@@ -42,6 +42,7 @@ db.py
 import hashlib
 import json
 import sqlite3
+import time
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
@@ -72,6 +73,21 @@ CASE
         THEN latest_relevance_review.decision
     ELSE p.llm_relevance_category
 END
+"""
+E2_SCREEN_ELIGIBLE_SQL = """
+relevance_screen_status = 'success'
+AND (relevance_screen_category IN ('A', 'B', 'C')
+     OR (relevance_screen_category = 'D'
+         AND lower(relevance_screen_confidence) = 'low'))
+"""
+E2_FAILURE_SQL = """
+(mineru_parse_status = 'failed'
+ OR (mineru_parse_status = 'pending'
+     AND trim(COALESCE(mineru_parse_error, '')) <> ''
+     AND lower(mineru_parse_error) NOT LIKE '%not_yet_published%'
+     AND lower(mineru_parse_error) NOT LIKE '%accepted paper%'
+     AND lower(mineru_parse_error) NOT LIKE '%non_research%'
+     AND lower(mineru_parse_error) NOT LIKE 'nonresearchpageerror:%'))
 """
 
 
@@ -339,6 +355,7 @@ class DatabaseClient:
             mineru_parse_status TEXT DEFAULT 'pending',
             mineru_parse_error TEXT,
             mineru_parse_date TEXT,
+            mineru_pdf_manual INTEGER NOT NULL DEFAULT 0,
             mineru_fulltext TEXT,
             mineru_output_dir TEXT,
 
@@ -384,6 +401,33 @@ class DatabaseClient:
         )
         """)
         self.conn.execute("""
+        CREATE TABLE IF NOT EXISTS publisher_rate_limits (
+            publisher TEXT PRIMARY KEY,
+            retry_at REAL NOT NULL
+        )
+        """)
+        self.conn.execute("""
+        CREATE TABLE IF NOT EXISTS fulltext_oa_negative_cache (
+            doi TEXT PRIMARY KEY,
+            retry_at REAL NOT NULL
+        )
+        """)
+        self.conn.execute("""
+        CREATE TABLE IF NOT EXISTS pipeline_run_history (
+            run_id TEXT PRIMARY KEY,
+            mode TEXT NOT NULL,
+            started_at TEXT NOT NULL,
+            finished_at TEXT NOT NULL,
+            status TEXT NOT NULL,
+            phases_json TEXT NOT NULL,
+            metrics_json TEXT NOT NULL
+        )
+        """)
+        self.conn.execute("""
+        CREATE INDEX IF NOT EXISTS idx_pipeline_run_history_finished
+        ON pipeline_run_history(finished_at DESC, run_id DESC)
+        """)
+        self.conn.execute("""
         CREATE TABLE IF NOT EXISTS browser_backend_events (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             attempted_at TEXT NOT NULL,
@@ -399,7 +443,9 @@ class DatabaseClient:
             is_fallback INTEGER NOT NULL DEFAULT 0,
             fallback_kind TEXT,
             proxy_route TEXT,
-            retry_index INTEGER
+            retry_index INTEGER,
+            request_count INTEGER,
+            response_json TEXT
         )
         """)
         self.conn.execute("""
@@ -410,6 +456,7 @@ class DatabaseClient:
             source TEXT NOT NULL,
             version TEXT,
             is_oa INTEGER DEFAULT 0,
+            openalex_oa_pdf INTEGER NOT NULL DEFAULT 0,
             license TEXT,
             priority INTEGER DEFAULT 100,
             discovered_at TEXT NOT NULL,
@@ -527,6 +574,17 @@ class DatabaseClient:
         )
         self.conn.commit()
 
+        self._add_column_if_missing(
+            "openalex_oa_pdf INTEGER NOT NULL DEFAULT 0",
+            table_name="paper_fulltext_locations",
+        )
+        self._add_column_if_missing(
+            "request_count INTEGER", table_name="browser_backend_events",
+        )
+        self._add_column_if_missing(
+            "response_json TEXT", table_name="browser_backend_events",
+        )
+
         for column_definition in [
             "source_title TEXT",
             "source_abstract TEXT",
@@ -561,6 +619,7 @@ class DatabaseClient:
             "mineru_parse_status TEXT DEFAULT 'pending'",
             "mineru_parse_error TEXT",
             "mineru_parse_date TEXT",
+            "mineru_pdf_manual INTEGER NOT NULL DEFAULT 0",
             "mineru_fulltext TEXT",
             "mineru_output_dir TEXT",
         ]
@@ -648,7 +707,7 @@ class DatabaseClient:
         try:
             if table_name not in {
                     "papers", "fulltext_download_events", "relevance_reviews",
-                    "relevance_audit_items", "browser_backend_events",
+                    "relevance_audit_items", "browser_backend_events", "paper_fulltext_locations",
             }:
                 raise ValueError(f"Unsupported migration table: {table_name}")
             self.conn.execute(
@@ -859,7 +918,7 @@ class DatabaseClient:
         """
         Phase A 专用: 将 RSS 抓取的论文基本信息写入数据库。
 
-        此方法不做去重检查 — 调用方必须先用 paper_doi_exists() 判断。
+        相同 DOI 已存在时保留原记录。
         自动设置 discovery_source = 'rss'。
 
         Args:
@@ -869,17 +928,23 @@ class DatabaseClient:
             journal:   期刊名称
             publisher: 出版社标识
             updated:   RSS 中显示的发布/更新日期 (存储在 paperdate_rss 列)
+
+        Returns
+        -------
+        bool
+            DOI 实际插入时为 True。
         """
         # DOI 规范为小写（DOI 本身大小写不敏感，避免 RSS/CrossRef 双插不同大小写副本）
-        self.conn.execute(
+        cursor = self.conn.execute(
             """
             INSERT INTO papers (doi, title, page_url, journal, publisher,
                                 paperdate_rss, discovery_source)
-            VALUES (?, ?, ?, ?, ?, ?, 'rss')
+            VALUES (?, ?, ?, ?, ?, ?, 'rss') ON CONFLICT(doi) DO NOTHING
             """,
             (doi.lower(), title, link, journal, publisher, updated),
         )
         self.conn.commit()
+        return cursor.rowcount == 1
 
     def insert_paper_created_date(self, doi, created_date):
         """
@@ -904,7 +969,7 @@ class DatabaseClient:
         通用: 将论文基本信息和发现来源写入数据库。
 
         适用于 RSS 和 CrossRef 发现两条路径，通过 source 参数区分。
-        此方法不做去重检查 — 调用方必须先用 paper_doi_exists() 判断。
+        相同 DOI 已存在时保留原记录。
 
         Args:
             doi:       论文 DOI
@@ -914,17 +979,23 @@ class DatabaseClient:
             publisher: 出版社标识
             date:      发布日期 (paperdate_rss 列)
             source:    发现来源，如 "rss" / "crossref"
+
+        Returns
+        -------
+        bool
+            DOI 实际插入时为 True。
         """
         # DOI 规范为小写（DOI 本身大小写不敏感，避免 RSS/CrossRef 双插不同大小写副本）
-        self.conn.execute(
+        cursor = self.conn.execute(
             """
             INSERT INTO papers (doi, title, page_url, journal, publisher,
                                 paperdate_rss, discovery_source)
-            VALUES (?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(doi) DO NOTHING
             """,
             (doi.lower(), title, link, journal, publisher, date, source),
         )
         self.conn.commit()
+        return cursor.rowcount == 1
 
     def append_discovery_source(self, doi, source):
         """
@@ -1150,12 +1221,29 @@ class DatabaseClient:
             if not url or "content.openalex.org" in url:
                 continue
             location_source = location.get("source") or source or "unknown"
+            oa_pdf = (
+                location_source == "openalex" and location.get("is_oa")
+                and location.get("pdf_url") == url
+            )
             self.conn.execute(
-                """INSERT OR IGNORE INTO paper_fulltext_locations
-                   (doi, url, source, version, is_oa, license, priority,
-                    discovered_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+                """INSERT INTO paper_fulltext_locations
+                   (doi, url, source, version, is_oa, openalex_oa_pdf, license,
+                    priority, discovered_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                   ON CONFLICT(doi, url) DO UPDATE SET
+                     source = excluded.source,
+                     openalex_oa_pdf = 1, is_oa = 1,
+                     version = COALESCE(excluded.version, paper_fulltext_locations.version),
+                     license = COALESCE(excluded.license, paper_fulltext_locations.license)
+                   WHERE excluded.openalex_oa_pdf = 1
+                     AND (paper_fulltext_locations.openalex_oa_pdf = 0
+                       OR (excluded.version = 'publishedVersion'
+                           AND paper_fulltext_locations.version IS NOT 'publishedVersion')
+                       OR (paper_fulltext_locations.version IS NULL
+                           AND excluded.version IS NOT NULL)
+                       OR (excluded.version = 'acceptedVersion'
+                           AND paper_fulltext_locations.version = 'submittedVersion'))""",
                 (doi.lower(), url, location_source, location.get("version"),
-                 int(bool(location.get("is_oa"))), location.get("license"),
+                 int(bool(location.get("is_oa"))), int(bool(oa_pdf)), location.get("license"),
                  int(location.get("priority", offset + {
                      "crossref": 0,
                      "openalex": 20,
@@ -1167,11 +1255,27 @@ class DatabaseClient:
     def get_fulltext_locations(self, doi):
         """Return full-text candidates ordered by resolver priority."""
         rows = self.conn.execute(
-            """SELECT url, source, version, is_oa, license, priority
+            """SELECT url, source, version, is_oa, openalex_oa_pdf, license, priority
                FROM paper_fulltext_locations
                WHERE LOWER(doi) = LOWER(?) ORDER BY priority, id""", (doi,)
         ).fetchall()
         return [dict(row) for row in rows]
+
+    def fulltext_oa_lookup_deferred(self, doi: str) -> bool:
+        """Check whether a previous OpenAlex miss is still cached."""
+        return self.conn.execute(
+            "SELECT 1 FROM fulltext_oa_negative_cache WHERE doi = ? AND retry_at > ?",
+            (doi.lower(), time.time()),
+        ).fetchone() is not None
+
+    def cache_fulltext_oa_miss(self, doi: str, retry_at: float) -> None:
+        """Cache an OpenAlex lookup without an eligible PDF until retry_at."""
+        self.conn.execute(
+            """INSERT INTO fulltext_oa_negative_cache (doi, retry_at) VALUES (?, ?)
+               ON CONFLICT(doi) DO UPDATE SET retry_at = MAX(retry_at, excluded.retry_at)""",
+            (doi.lower(), retry_at),
+        )
+        self.conn.commit()
 
     # ==================================================================
     # Phase C: Publisher 页面信息更新
@@ -1452,12 +1556,7 @@ class DatabaseClient:
         D. Medium/high-confidence D is a terminal rejection and never enters
         the publisher download path.
         """
-        conditions = [
-            "relevance_screen_status = 'success'",
-            "(relevance_screen_category IN ('A', 'B', 'C') "
-            "OR (relevance_screen_category = 'D' "
-            "AND lower(relevance_screen_confidence) = 'low'))",
-        ]
+        conditions = [E2_SCREEN_ELIGIBLE_SQL]
         if pending_only:
             conditions.append("mineru_parse_status = 'pending'")
         if require_pdf_url:
@@ -2369,20 +2468,54 @@ class DatabaseClient:
                                      error=None, duration_ms=None,
                                      is_fallback=False, fallback_kind=None,
                                      proxy_route=None, retry_index=None,
-                                     node_id=None, switch_reason=None):
+                                     node_id=None, switch_reason=None, request_count=None,
+                                     response=None):
         """Persist one browser backend attempt for reliability analysis."""
         self.conn.execute(
             """INSERT INTO browser_backend_events
                (attempted_at, phase, publisher, doi, operation, backend,
                 outcome, failure_kind, error, duration_ms, is_fallback,
-                fallback_kind, proxy_route, retry_index, node_id, switch_reason)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                fallback_kind, proxy_route, retry_index, node_id, switch_reason, request_count,
+                response_json)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             (datetime.now(ZoneInfo("Asia/Shanghai")).isoformat(), phase,
              publisher, doi, operation, backend, outcome, failure_kind,
              (error or "")[:500], duration_ms, int(bool(is_fallback)),
-             fallback_kind, proxy_route, retry_index, node_id, switch_reason),
+             fallback_kind, proxy_route, retry_index, node_id, switch_reason, request_count,
+             json.dumps(response, ensure_ascii=False) if response else None),
         )
         self.conn.commit()
+
+    def get_source_errors(self, *, phase: str = "", doi: str = "", limit: int = 25, offset: int = 0):
+        """Return a page of failed C/E2 source attempts, newest first.
+
+        Parameters
+        ----------
+        phase : str
+            Optional phase filter.
+        doi : str
+            Optional exact DOI, matched case-insensitively.
+        limit : int
+            Maximum number of rows.
+        offset : int
+            Number of matching rows to skip.
+        """
+        filters = ["outcome = 'failed'", "phase IN ('C', 'E2')", "operation <> 'openalex_lookup'"]
+        parameters = []
+        if phase:
+            filters.append("phase = ?")
+            parameters.append(phase)
+        if doi:
+            filters.append("doi = ? COLLATE NOCASE")
+            parameters.append(doi)
+        return self.conn.execute(
+            f"""SELECT id, attempted_at, phase, publisher, doi, operation, backend,
+                       proxy_route, failure_kind, response_json
+                FROM browser_backend_events
+                WHERE {" AND ".join(filters)}
+                ORDER BY attempted_at DESC, id DESC LIMIT ? OFFSET ?""",
+            (*parameters, limit, offset),
+        ).fetchall()
 
     def get_browser_backend_summary(self):
         """Return aggregate browser reliability statistics."""
@@ -2422,6 +2555,10 @@ class DatabaseClient:
              details.get("failure_kind"), json.dumps(details, ensure_ascii=False),
              doi),
         )
+        if status == "success":
+            self.conn.execute(
+                "UPDATE papers SET mineru_pdf_manual = 0 WHERE doi = ?", (doi,),
+            )
         self.conn.commit()
 
     def get_fulltext_download_failures(self, since_date=None):
@@ -2697,6 +2834,83 @@ class DatabaseClient:
     # ==================================================================
     # Phase E2: MinerU PDF 全文解析
     # ==================================================================
+
+    def get_e2_failures(self, search: str, page: int, page_size: int):
+        """Find current or retained E2 failures, newest first.
+
+        Parameters
+        ----------
+        search : str
+            Literal substring to match against the title or DOI.
+        page : int
+            Requested one-based page.
+        page_size : int
+            Maximum number of rows per page.
+
+        Returns
+        -------
+        tuple
+            Matching rows, total count and the clamped page number.
+        """
+        condition = E2_FAILURE_SQL
+        parameters = ()
+        if search:
+            condition += (
+                " AND (instr(lower(title), lower(?)) > 0"
+                " OR instr(lower(doi), lower(?)) > 0)"
+            )
+            parameters = (search, search)
+        total = self.conn.execute(
+            f"SELECT COUNT(*) FROM papers WHERE {condition}", parameters,
+        ).fetchone()[0]
+        last_page = max(1, (total + page_size - 1) // page_size)
+        page = min(max(1, page), last_page)
+        papers = self.conn.execute(
+            f"""
+            SELECT id, doi, title, journal, publisher, page_url, pdf_url,
+                   mineru_parse_status, mineru_parse_error, mineru_parse_date,
+                   ({E2_SCREEN_ELIGIBLE_SQL}) AS eligible
+            FROM papers WHERE {condition}
+            ORDER BY mineru_parse_date DESC, id DESC
+            LIMIT ? OFFSET ?
+            """,
+            (*parameters, page_size, (page - 1) * page_size),
+        ).fetchall()
+        return papers, total, page
+
+    def reset_mineru_parse(
+        self, doi: str, *, recovery_only: bool = False, imported_pdf: bool = False,
+    ) -> int:
+        """Reset the E2 status and error fields within the caller's transaction.
+
+        Parameters
+        ----------
+        doi : str
+            Stored paper DOI.
+        recovery_only : bool, optional
+            Require a current or retained E2 failure that passes E2 screening.
+        imported_pdf : bool, optional
+            Record that the queued PDF was supplied manually.
+
+        Returns
+        -------
+        int
+            Number of updated rows.
+        """
+        condition = "doi = ?"
+        if recovery_only:
+            condition += f" AND {E2_FAILURE_SQL} AND ({E2_SCREEN_ELIGIBLE_SQL})"
+        return self.conn.execute(
+            f"""
+            UPDATE papers
+            SET mineru_parse_status = 'pending',
+                mineru_parse_error = NULL,
+                mineru_parse_date = NULL,
+                mineru_pdf_manual = CASE WHEN ? THEN 1 ELSE mineru_pdf_manual END
+            WHERE {condition}
+            """,
+            (imported_pdf, doi),
+        ).rowcount
 
     def update_mineru_result(self, doi, fulltext, output_dir, status, status_date):
         """
@@ -3057,6 +3271,29 @@ class DatabaseClient:
         """
         cur = self.conn.execute("SELECT * FROM papers ORDER BY created_date DESC")
         return cur.fetchall()
+
+    def publisher_rate_limited(self, publisher):
+        """Return whether a previously observed HTTP 429 is still active."""
+        return self.conn.execute(
+            "SELECT 1 FROM publisher_rate_limits WHERE publisher = ? AND retry_at > ?",
+            (publisher, time.time()),
+        ).fetchone() is not None
+
+    def defer_publisher_until(self, publisher, retry_at):
+        """Persist an explicit publisher Retry-After across pipeline invocations."""
+        self.conn.execute(
+            """INSERT INTO publisher_rate_limits(publisher, retry_at) VALUES (?, ?)
+               ON CONFLICT(publisher) DO UPDATE
+               SET retry_at = MAX(retry_at, excluded.retry_at)""",
+            (publisher, retry_at),
+        )
+        self.conn.commit()
+
+    def record_run_counter(self, group, outcome):
+        """Record an invocation-local counter when called by the runner."""
+        capture = getattr(self, "_run_history_capture", None)
+        if capture is not None:
+            capture.count(group, outcome)
 
     def get_run_metrics(self, run_started_at):
         """Collect status metrics changed during one pipeline run.

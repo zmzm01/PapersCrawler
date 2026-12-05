@@ -4,6 +4,7 @@ The module keeps Camoufox and Cloakbrowser lifecycle differences out of the
 publisher scrapers while exposing a regular Playwright ``BrowserContext``.
 """
 
+import os
 from dataclasses import dataclass
 
 
@@ -61,6 +62,20 @@ def launch_browser_backend(backend, user_data_dir, proxy=None,
     if normalized not in SUPPORTED_BROWSER_BACKENDS:
         raise ValueError(f"Unsupported browser backend: {backend}")
 
+    options = dict(launch_options or {})
+    if proxy is None:
+        environment = options.get("env", os.environ)
+        options["env"] = {
+            key: value for key, value in environment.items()
+            if key.lower() not in {"http_proxy", "https_proxy", "all_proxy", "no_proxy"}
+        }
+        if normalized == "camoufox":
+            options["firefox_user_prefs"] = {
+                **options.get("firefox_user_prefs", {}), "network.proxy.type": 0,
+            }
+        else:
+            options["args"] = [*options.get("args", ()), "--no-proxy-server"]
+
     if normalized == "camoufox":
         from camoufox.sync_api import Camoufox
 
@@ -70,7 +85,7 @@ def launch_browser_backend(backend, user_data_dir, proxy=None,
             headless=headless,
             proxy=proxy,
             humanize=humanize,
-            **(launch_options or {}),
+            **options,
         )
         try:
             context = manager.__enter__()
@@ -86,6 +101,6 @@ def launch_browser_backend(backend, user_data_dir, proxy=None,
         headless=headless,
         proxy=proxy,
         humanize=humanize,
-        **(launch_options or {}),
+        **options,
     )
     return BrowserBackendSession(normalized, context)

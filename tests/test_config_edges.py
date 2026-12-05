@@ -236,22 +236,32 @@ def test_email_config_recipients_and_token_warning(tmp_path, monkeypatch, caplog
     assert "过期" in caplog.text
 
 
-def test_access_budget_config_reload_and_defaults(monkeypatch):
+def test_access_budget_config_reload_and_defaults(monkeypatch, caplog):
     """Source budget settings are configurable and reset when removed."""
     original_runtime = copy.deepcopy(vars(config.CFG))
     try:
         monkeypatch.setattr(config, "load_settings", lambda: {"source_access": {
             "paper_budget_seconds": 75,
+            "phase_c_attempt_budget_seconds": 35,
+            "phase_e2_page_attempt_budget_seconds": 40,
+            "phase_e2_download_attempt_budget_seconds": 55,
             "prewarm_budget_seconds": 12,
             "navigation_timeout_seconds": 8,
         }})
         config.reload_config()
-        assert config.CFG.PUBLISHER_PAPER_BUDGET_SECONDS == 75
+        assert config.CFG.PUBLISHER_PAPER_BUDGET_SECONDS == 180
+        assert "paper_budget_seconds no longer controls production retries" in caplog.text
+        assert config.CFG.PHASE_C_ATTEMPT_BUDGET_SECONDS == 35
+        assert config.CFG.PHASE_E2_PAGE_ATTEMPT_BUDGET_SECONDS == 40
+        assert config.CFG.PHASE_E2_DOWNLOAD_ATTEMPT_BUDGET_SECONDS == 55
         assert config.CFG.PUBLISHER_PREWARM_BUDGET_SECONDS == 12
         assert config.CFG.PUBLISHER_NAVIGATION_TIMEOUT_SECONDS == 8
         monkeypatch.setattr(config, "load_settings", lambda: {})
         config.reload_config()
         assert config.CFG.PUBLISHER_PAPER_BUDGET_SECONDS == 180
+        assert config.CFG.PHASE_C_ATTEMPT_BUDGET_SECONDS == 60
+        assert config.CFG.PHASE_E2_PAGE_ATTEMPT_BUDGET_SECONDS == 90
+        assert config.CFG.PHASE_E2_DOWNLOAD_ATTEMPT_BUDGET_SECONDS == 120
         assert config.CFG.PUBLISHER_PREWARM_BUDGET_SECONDS == 30
         assert config.CFG.PUBLISHER_NAVIGATION_TIMEOUT_SECONDS == 30
     finally:

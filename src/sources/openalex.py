@@ -12,9 +12,11 @@ import time
 from dataclasses import dataclass
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Any
-from urllib.parse import quote
+from urllib.parse import quote, unquote, urlsplit
 
 import requests
+
+from sources.retry import retry_after_seconds
 
 
 @dataclass
@@ -34,6 +36,18 @@ class OpenAlexMetadata:
 
 class OpenAlexNotFoundError(requests.RequestException):
     """Raised when OpenAlex has no Work for a DOI."""
+
+
+class OpenAlexRateLimited(requests.RequestException):
+    """OpenAlex requests are deferred until the shared cooldown elapses."""
+
+    def __init__(self, seconds):
+        super().__init__("OpenAlex request deferred by source cooldown")
+        self.seconds = seconds
+
+
+class OpenAlexAccessDenied(requests.RequestException):
+    """OpenAlex declined requests for the current authentication context."""
 
 
 class OpenAlexClient:
@@ -70,8 +84,13 @@ class OpenAlexClient:
         self.session.headers.setdefault(
             "User-Agent", "PapersCrawler OpenAlex client"
         )
+        if self.api_key:
+            self.session.headers["Authorization"] = f"Bearer {self.api_key}"
         self._rate_lock = threading.Lock()
         self._last_request_at = 0.0
+        self._retry_at = 0.0
+        self._access_denied = False
+        self.request_count = 0
 
     def close(self):
         """Close the underlying HTTP session."""
@@ -87,11 +106,20 @@ class OpenAlexClient:
 
     def _wait_rate_limit(self):
         interval = 1.0 / self.requests_per_second
-        with self._rate_lock:
-            delay = interval - (time.monotonic() - self._last_request_at)
-            if delay > 0:
-                time.sleep(delay)
-            self._last_request_at = time.monotonic()
+        while True:
+            with self._rate_lock:
+                if self._access_denied:
+                    raise OpenAlexAccessDenied("OpenAlex access denied")
+                now = time.monotonic()
+                remaining = self._retry_at - now
+                if remaining > 0:
+                    raise OpenAlexRateLimited(remaining)
+                delay = self._last_request_at + interval - now
+                if delay <= 0:
+                    self._last_request_at = now
+                    self.request_count += 1
+                    return
+            time.sleep(delay)
 
     def fetch_by_doi(self, doi: str) -> OpenAlexMetadata:
         """Fetch and normalize one OpenAlex Work identified by DOI.
@@ -107,35 +135,48 @@ class OpenAlexClient:
         if not clean_doi:
             raise ValueError("DOI must not be empty")
         url = f"{self.BASE_URL}{quote(clean_doi, safe='/') }"
-        params = {"api_key": self.api_key} if self.api_key else None
         for attempt in range(self.max_retries):
+            self._wait_rate_limit()
+            response = None
             try:
-                self._wait_rate_limit()
                 response = self.session.get(
-                    url, params=params, timeout=self.timeout
+                    url, timeout=self.timeout, allow_redirects=False,
                 )
                 if response.status_code == 404:
                     raise OpenAlexNotFoundError(f"DOI {doi} not found")
-                if response.status_code == 429 or response.status_code >= 500:
-                    response.raise_for_status()
+                if response.status_code in (401, 403):
+                    with self._rate_lock:
+                        self._access_denied = True
+                    raise OpenAlexAccessDenied(f"OpenAlex HTTP {response.status_code}")
                 response.raise_for_status()
-                return self.parse_work(response.json(), clean_doi)
-            except OpenAlexNotFoundError:
+                work = response.json()
+                observed = work.get("doi") if isinstance(work, dict) else None
+                if observed:
+                    normalized = unquote(urlsplit(observed).path.lstrip("/")).lower()
+                    if normalized != clean_doi.lower():
+                        raise ValueError("OpenAlex returned a different DOI")
+                return self.parse_work(work, clean_doi)
+            except (OpenAlexNotFoundError, OpenAlexAccessDenied):
                 raise
-            except requests.RequestException:
+            except requests.RequestException as error:
+                status = response.status_code if response is not None else None
+                retry_after = retry_after_seconds(
+                    response.headers.get("Retry-After") if response is not None else None,
+                )
+                backoff = min(self.backoff_max_seconds, 2 ** attempt)
+                if status == 429 or (status == 503 and retry_after is not None):
+                    delay = max(1, retry_after if retry_after is not None else backoff)
+                    with self._rate_lock:
+                        self._retry_at = max(self._retry_at, time.monotonic() + delay)
+                    raise OpenAlexRateLimited(delay) from None
+                if not (
+                    status in (408, 500, 502, 503, 504)
+                    or isinstance(error, (requests.ConnectionError, requests.Timeout))
+                ):
+                    raise
                 if attempt >= self.max_retries - 1:
                     raise
-                retry_after = 0.0
-                response = locals().get("response")
-                if response is not None:
-                    try:
-                        retry_after = float(response.headers.get("Retry-After", 0))
-                    except (TypeError, ValueError):
-                        retry_after = 0.0
-                delay = min(
-                    self.backoff_max_seconds,
-                    max(retry_after, 2 ** attempt),
-                )
+                delay = max(backoff, retry_after or 0)
                 time.sleep(delay + random.uniform(0, min(0.25, delay / 4)))
         raise RuntimeError("unreachable")
 

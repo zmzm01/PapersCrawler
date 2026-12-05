@@ -1,5 +1,6 @@
 """Offline regression tests for screening queues and persistent PDF quotas."""
 
+import json
 import os
 import tempfile
 from types import SimpleNamespace
@@ -393,7 +394,7 @@ def test_phase_e2_resolves_landing_candidates_before_pdf_download():
     ]
 
     assert phase_e2_module._select_download_candidates(
-        candidates, None, True,
+        candidates, None,
     ) == []
     assert phase_e2_module._select_download_candidates(
         candidates + [{
@@ -401,12 +402,10 @@ def test_phase_e2_resolves_landing_candidates_before_pdf_download():
             "s41467-026-77754-z_reference.pdf",
         }],
         None,
-        True,
     )[-1]["url"].endswith("_reference.pdf")
     assert phase_e2_module._select_download_candidates(
         [{"url": "https://publisher.test/download?id=1"}],
         "https://publisher.test/download?id=1",
-        True,
     )
 
 
@@ -475,7 +474,7 @@ def test_phase_e2_parses_nature_page_before_downloading_pdf(monkeypatch, tmp_pat
             self.fetches.append((url, timeout))
 
         def parse_page(self):
-            return SimpleNamespace(pdf_url=pdf_url)
+            return SimpleNamespace(pdf_url=pdf_url, doi=doi)
 
         def download_pdf(self, url, page_url=None):
             downloaded.append((url, page_url))
@@ -515,13 +514,12 @@ def test_phase_e2_parses_nature_page_before_downloading_pdf(monkeypatch, tmp_pat
     phase_e2_module.phase_e2_mineru(FakeDB())
 
     assert updated_urls == [pdf_url]
-    assert downloaded == [(pdf_url, page_url)]
+    assert downloaded == [(pdf_url, None)]
 
 
 @pytest.mark.parametrize("blocked", [False, True])
-@pytest.mark.parametrize("prefer_known", [False, True])
 def test_phase_e2_uses_known_iop_pdf_without_landing_page_resolution(
-    db, tmp_path, monkeypatch, blocked, prefer_known,
+    db, tmp_path, monkeypatch, blocked,
 ):
     """CrossRef's IOP /pdf candidate survives an inaccessible article page."""
     doi = "10.1088/1361-6587/aeb0c9"
@@ -541,7 +539,6 @@ def test_phase_e2_uses_known_iop_pdf_without_landing_page_resolution(
         """Simulate an inaccessible landing page and an independent PDF."""
 
         skip_phase_c_if_crossref_abstract = True
-        prefer_known_pdf_candidates = prefer_known
 
         def __init__(self, _directory):
             self.page = SimpleNamespace(wait_for_timeout=lambda _delay: None)
@@ -553,7 +550,7 @@ def test_phase_e2_uses_known_iop_pdf_without_landing_page_resolution(
             fetched.append(args[0])
 
         def parse_page(self):
-            return SimpleNamespace(pdf_url=discovered_pdf)
+            return SimpleNamespace(pdf_url=discovered_pdf, doi=doi)
 
         def download_pdf(self, url, page_url=None):
             downloaded.append(url)
@@ -589,8 +586,8 @@ def test_phase_e2_uses_known_iop_pdf_without_landing_page_resolution(
 
     phase_e2_module.phase_e2_mineru(db)
 
-    assert downloaded == [pdf_url if prefer_known else discovered_pdf]
-    assert len(fetched) == (0 if prefer_known else 1)
+    assert downloaded == [pdf_url]
+    assert fetched == []
     row = db.conn.execute("SELECT * FROM papers WHERE doi = ?", (doi,)).fetchone()
     assert row["mineru_parse_status"] == ("failed" if blocked else "success")
     if blocked:
@@ -716,9 +713,14 @@ def test_e2_network_spacing_and_terminal_outcomes(
             if outcome == "accepted" or (
                 outcome == "fallback_accepted" and self.browser_backend == "cloakbrowser"
             ):
+                self.last_download_diagnostics = {
+                    "preflight": {"accepted_signals": ["html_marker"], "pdf_request_sent": False},
+                }
                 raise RuntimeError("not_yet_published: Accepted Paper has no PDF")
-            if outcome in ("failure", "fallback_accepted"):
+            if outcome == "failure":
                 raise RuntimeError("HTTP 403")
+            if outcome == "fallback_accepted":
+                raise ConnectionError("connection reset")
             return b"%PDF-1.7 downloaded"
 
         def close(self):
@@ -765,26 +767,84 @@ def test_e2_network_spacing_and_terminal_outcomes(
 
     phase_e2_module.phase_e2_mineru(db)
 
-    assert waits == ([] if outcome == "launch_failure" else [10])
+    assert waits == ([] if outcome == "failure" else [10])
     statuses = dict(db.conn.execute("SELECT doi, mineru_parse_status FROM papers"))
     assert statuses["10/x/local"] == "success"
     expected = {"success": "success", "accepted": "skipped",
                 "fallback_accepted": "skipped", "failure": "failed",
                 "launch_failure": "failed"}[outcome]
-    assert statuses["10/x/first"] == statuses["10/x/second"] == expected
+    assert statuses["10/x/first"] == expected
+    assert statuses["10/x/second"] == ("pending" if outcome == "failure" else expected)
     launches = [entry for entry in calls if entry[0] == "launch"]
     downloads = [entry for entry in calls if entry[0] == "download"]
-    assert len(launches) == (1 if outcome in ("success", "accepted") else 2)
+    assert len(launches) == (1 if outcome in ("success", "accepted", "failure") else 4)
     expected_downloads = 0 if outcome == "launch_failure" else (
-        2 if outcome in ("success", "accepted") else 3
+        {"failure": 1, "success": 2, "accepted": 2}.get(outcome, 4)
     )
     assert len(downloads) == expected_downloads
     if expected == "skipped":
         assert "1 success, 0 failed, 2 skipped, 0 deferred" in caplog.text
         assert not [record for record in caplog.records
                     if record.name == "pipeline.phase_e2" and record.levelno >= logging.WARNING]
-        events = db.conn.execute("SELECT status FROM fulltext_download_events").fetchall()
+        events = db.conn.execute(
+            "SELECT status, details_json FROM fulltext_download_events",
+        ).fetchall()
         assert [row[0] for row in events] == ["skipped", "skipped"]
+        for row in events:
+            details = json.loads(row[1])
+            assert details["location_source"] == "publisher"
+            assert details["preflight"]["accepted_signals"] == ["html_marker"]
+            assert details["preflight"]["pdf_request_sent"] is False
+        assert "Phase E2 PDF preflight [10/x/first]" in caplog.text
     elif outcome == "failure":
         assert "PDF download failed" in caplog.text
         assert "MinerU parsing failed" not in caplog.text
+
+
+def test_e2_uses_verified_oa_during_publisher_cooldown(db, monkeypatch, tmp_path):
+    """A repository with explicit OA evidence is independent of publisher cooldown."""
+    doi = "10/test/oa"
+    published = "https://repository.test/open.pdf"
+    accepted = "https://repository.test/accepted.pdf"
+    preprint = "https://repository.test/preprint.pdf"
+    publisher_url = "https://journals.aps.org/pdf/first"
+    _paper(db, doi, publisher="aps", pdf_url=publisher_url)
+    db.update_relevance_screen(doi, "A", "[]", "high", "", "success", "now")
+    db.add_fulltext_locations(doi, [{"url": published, "source": "crossref", "version": "vor"}])
+    for url, version in (
+        (preprint, "submittedVersion"), (accepted, "acceptedVersion"),
+        (published, "publishedVersion"), (publisher_url, "publishedVersion"),
+    ):
+        db.add_fulltext_locations(doi, [{
+            "url": url, "pdf_url": url, "source": "openalex",
+            "is_oa": True, "version": version,
+        }])
+    phase_e2_module.pause_publisher(db, "aps", 120)
+    calls = []
+
+    def fetch(url, _deadline, permit_host, _diagnostics):
+        calls.append(url)
+        assert permit_host("repository.test")
+        assert not permit_host("journals.aps.org")
+        return b"%PDF-1.7 OA"
+
+    class Parser:
+        def __init__(self, _token):
+            pass
+
+        def parse_pdf(self, _pdf_path, output_dir):
+            (output_dir / "full.md").write_text("Full text")
+            return output_dir
+
+    monkeypatch.setattr(phase_e2_module, "MINERU_OUTPUT_DIR", tmp_path / "mineru")
+    monkeypatch.setattr(phase_e2_module, "MinerUParser", Parser)
+    monkeypatch.setattr(phase_e2_module, "fetch_open_pdf", fetch)
+    monkeypatch.setattr(CFG, "SKIP_PHASE_E2", False)
+    monkeypatch.setattr(CFG, "MINERU_TOKEN", "test")
+
+    phase_e2_module.phase_e2_mineru(db)
+    assert calls == [published]
+    rows = db.conn.execute("SELECT status, details_json FROM fulltext_download_events").fetchall()
+    assert len(rows) == 1
+    assert rows[0]["status"] == "success"
+    assert json.loads(rows[0]["details_json"])["location_version"] == "publishedVersion"

@@ -27,7 +27,10 @@ def is_probable_pdf_url(url):
     """
     if not url:
         return False
-    parsed = urlsplit(str(url))
+    try:
+        parsed = urlsplit(str(url))
+    except ValueError:
+        return False
     path = unquote(parsed.path or "").lower()
     query = parse_qs(parsed.query or "", keep_blank_values=True)
     normalized_query = {
@@ -82,12 +85,26 @@ def resolve_candidates(db, paper):
             "priority": 100,
         })
     result = []
-    seen = set()
+    seen = {}
     for candidate in sorted(candidates, key=lambda item: item.get("priority", 100)):
         url = candidate.get("url")
-        if (not url or url in seen or "content.openalex.org" in url
-                or "/accepted/" in url.lower()):
+        if not url or "content.openalex.org" in url:
             continue
-        seen.add(url)
-        result.append(candidate)
+        verified_oa = bool(candidate.get("openalex_oa_pdf"))
+        if not verified_oa and "/accepted/" in url.lower():
+            continue
+        if url in seen:
+            continue
+        enriched = {**candidate}
+        if verified_oa:
+            enriched["verified_oa"] = True
+        seen[url] = enriched
+        result.append(enriched)
     return result
+
+
+def eligible_oa_pdf(candidate: dict) -> bool:
+    """Require explicit OpenAlex direct-PDF evidence and an eligible version."""
+    return bool(candidate.get("verified_oa") and candidate.get("version") in (
+        "publishedVersion", "acceptedVersion",
+    ))

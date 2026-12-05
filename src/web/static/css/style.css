@@ -773,6 +773,10 @@ h3 {
 .review-action-cell { white-space: nowrap; }
 .review-meta { display: flex; align-items: center; gap: 0.75rem; flex-wrap: wrap; color: var(--text-muted); }
 .review-meta a { color: var(--primary); }
+.e2-table { table-layout: fixed; }
+.e2-table .review-title-cell, .e2-error { overflow-wrap: anywhere; }
+.e2-table th:last-child { width: 26%; }
+.e2-error { margin-top: 0.35rem; }
 .review-detail-header { display: block; }
 .review-detail-header h2 { margin-top: 0.75rem; max-width: 1000px; }
 .review-detail-grid { display: grid; grid-template-columns: minmax(0, 1fr) 340px; gap: 1rem; align-items: start; }
@@ -853,6 +857,7 @@ h3 {
   .review-action-cell::before { display: none; }
   .review-action-cell .btn { width: 100%; text-align: center; }
   .review-pagination { justify-content: flex-start; flex-wrap: wrap; }
+  .e2-table tr { margin-bottom: 0.75rem; border: 1px solid var(--border); border-radius: 8px; background: var(--card-bg); overflow: hidden; }
 }
 
 /* Config YAML editor */

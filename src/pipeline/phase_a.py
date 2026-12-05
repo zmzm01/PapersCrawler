@@ -147,13 +147,17 @@ def phase_a_rss(db, publishers, use_overrides=False):
                 if CFG.SKIP_NATURE_NEWS and "/d41586-" in paperDOI:
                     logger.debug(f"Skipping Nature news: {paperDOI}")
                     continue
-                db.insert_rss_basicinfo(
+                inserted = db.insert_rss_basicinfo(
                     paperDOI, paper.title, paper.url,
                     journal_name, publisher, paper.date,
                 )
-                db.insert_paper_created_date(paperDOI, timestamp)
+                if inserted is not False:
+                    db.insert_paper_created_date(paperDOI, timestamp)
 
         except Exception as e:
+            recorder = getattr(type(db), "record_run_counter", None)
+            if recorder is not None:
+                recorder(db, "A-RSS", type(e).__name__)
             logger.error(f"RSS fetch failed [{journalid}]: {e}")
 
     close_processor = getattr(rsspro, "close", None)
@@ -229,7 +233,7 @@ def phase_a_crossref(db, publishers, use_overrides=False):
                 if db.paper_doi_exists(paper.doi):
                     db.append_discovery_source(paper.doi, "crossref")
                 else:
-                    db.insert_paper_basicinfo(
+                    inserted = db.insert_paper_basicinfo(
                         doi=paper.doi,
                         title=paper.title or "",
                         link=paper.url or "",
@@ -238,10 +242,16 @@ def phase_a_crossref(db, publishers, use_overrides=False):
                         date=paper.published,
                         source="crossref",
                     )
-                    db.insert_paper_created_date(paper.doi, timestamp)
+                    if inserted is False:
+                        db.append_discovery_source(paper.doi, "crossref")
+                    else:
+                        db.insert_paper_created_date(paper.doi, timestamp)
             any_success = any_success or any_success_in_journal
 
         except Exception as e:
+            recorder = getattr(type(db), "record_run_counter", None)
+            if recorder is not None:
+                recorder(db, "A-CR", type(e).__name__)
             logger.error(f"CrossRef journal query failed [{journal['id']}]: {e}")
 
     # 智能回溯：记录本次成功日期，供下次决策（仅当至少有一个 journal 成功处理）

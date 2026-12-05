@@ -56,6 +56,7 @@ from config import CFG, DATA_DIR, DB_PATH, _check_mineru_token  # noqa: E402
 from db.database import DatabaseClient  # noqa: E402
 from pipeline.runner import (  # noqa: E402
     PipelineRunResult,
+    persist_failed_run,
     run_daily,
     run_weekly,
     run_pipeline,
@@ -439,7 +440,10 @@ def main(argv=None) -> int:
             mode = "weekly"
         else:
             mode = "custom"
+        if args.all or not (args.daily or args.weekly or args.phases is not None):
+            mode = "all"
         result = PipelineRunResult.failed_run(mode, error)
+        persist_failed_run(result)
     finally:
         CFG.PUBLISHER_FORCE_BOT_RETRY = previous_force_bot_retry
         # A notifier outage is contained by NtfyNotifier. This is the only

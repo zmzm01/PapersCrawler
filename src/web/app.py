@@ -22,6 +22,7 @@ if str(_src_path) not in sys.path:
     sys.path.insert(0, str(_src_path))
 
 import logging
+import json
 import os
 import threading
 from urllib.parse import quote, urlencode, urlsplit
@@ -41,7 +42,8 @@ logger = logging.getLogger(__name__)
 from config import _check_mineru_token
 _check_mineru_token()
 
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, HTTPException, Request
+from pipeline.run_history import list_runs
 from fastapi.responses import (
     FileResponse,
     HTMLResponse,
@@ -238,6 +240,7 @@ async def dashboard_page(request: Request):
         request, "dashboard.html", {
             "publisher_count": len(publishers),
             "initial_status": status_data,
+            "history_start": (datetime.now().date() - timedelta(days=29)).isoformat(),
         }
     )
 
@@ -246,6 +249,62 @@ async def dashboard_page(request: Request):
 async def pipeline_status_api():
     """Return the current pipeline status as JSON."""
     return JSONResponse(_pipeline_status())
+
+
+@app.get("/pipeline/run-history")
+async def pipeline_run_history(
+    mode: str | None = None, start: str | None = None, end: str | None = None,
+    limit: int = 20, offset: int = 0,
+):
+    """Return a read-only page of durable pipeline history."""
+    try:
+        return list_runs(DB_PATH, mode=mode, start=start, end=end, limit=limit, offset=offset)
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+
+
+@app.get("/source-errors", response_class=HTMLResponse)
+def source_errors_page(request: Request, phase: str = "", doi: str = "", page: int = 1):
+    """Render failed C/E2 attempts and their response evidence.
+
+    Parameters
+    ----------
+    request : Request
+        The browser request used by the page template.
+    phase : str, optional
+        Either C or E2, or empty for both.
+    doi : str, optional
+        Exact DOI to inspect.
+    page : int, optional
+        One-based page number.
+    """
+    phase = phase if phase in ("C", "E2") else ""
+    doi = doi.strip()[:300]
+    page = min(max(1, page), 100_000)
+    page_size = 25
+    with DatabaseClient(DB_PATH) as db:
+        _ensure_database_initialized(db)
+        rows = db.get_source_errors(
+            phase=phase, doi=doi, limit=page_size + 1, offset=(page - 1) * page_size,
+        )
+    events = []
+    for row in rows[:page_size]:
+        event = dict(row)
+        try:
+            evidence = json.loads(row["response_json"] or "{}")
+        except ValueError:
+            evidence = {}
+        event["response"] = evidence if isinstance(evidence, dict) else {}
+        events.append(event)
+
+    def page_url(number):
+        return "/source-errors?" + urlencode({"phase": phase, "doi": doi, "page": number})
+
+    return templates.TemplateResponse(request, "source_errors.html", {
+        "events": events, "phase": phase, "doi": doi, "page": page,
+        "previous_url": page_url(page - 1) if page > 1 else None,
+        "next_url": page_url(page + 1) if len(rows) > page_size else None,
+    })
 
 
 @app.get("/pipeline/weekly-stats")

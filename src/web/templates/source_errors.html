@@ -1,0 +1,91 @@
+{% extends "base.html" %}
+{% block title %}抓取错误{% endblock %}
+{% block content %}
+{% set operations = {
+  'launch': '浏览器启动', 'prewarm': '来源预热', 'page_fetch': '文章页',
+  'lazy_page_fetch': '文章页补链接', 'pdf_download': 'PDF 请求'
+} %}
+{% set reasons = {
+  'bot_block': '站点验证', 'auth_required': '权限拒绝或需登录',
+  'rate_limited': '限流', 'navigation_timeout': '导航超时',
+  'navigation_failed': '导航失败', 'parse_error': '字段未就绪',
+  'prewarm_failed': '预热失败', 'launch_error': '启动失败',
+  'source_cooldown': '来源冷却', 'access_budget': '访问超时',
+  'invalid_pdf': '响应不是有效 PDF', 'download_error': '下载失败'
+} %}
+
+<header class="page-header">
+  <div>
+    <h2>抓取错误</h2>
+    <p class="page-intro">查看 Phase C 与 E2 的失败请求。时间为北京时间。</p>
+  </div>
+  <a class="btn btn-secondary" href="/dashboard">返回仪表盘</a>
+</header>
+
+<form class="review-filters" method="get" action="/source-errors">
+  <label>阶段
+    <select name="phase">
+      <option value="" {% if not phase %}selected{% endif %}>全部</option>
+      <option value="C" {% if phase == 'C' %}selected{% endif %}>Phase C</option>
+      <option value="E2" {% if phase == 'E2' %}selected{% endif %}>Phase E2</option>
+    </select>
+  </label>
+  <label class="review-search">DOI
+    <input type="search" name="doi" value="{{ doi }}" maxlength="300" placeholder="输入完整 DOI">
+  </label>
+  <button class="btn btn-primary" type="submit">筛选</button>
+</form>
+
+{% if events %}
+<table class="review-table e2-table">
+  <thead>
+    <tr>
+      <th scope="col">时间与来源</th>
+      <th scope="col">阶段与原因</th>
+      <th scope="col">响应证据</th>
+    </tr>
+  </thead>
+  <tbody>
+  {% for event in events %}
+    <tr>
+      <td class="review-title-cell" data-label="时间与来源">
+        <time datetime="{{ event.attempted_at }}">{{ event.attempted_at[:19]|replace('T', ' ') }}</time>
+        {% if event.publisher %}<strong>{{ event.publisher }}</strong>{% endif %}
+        {% if event.doi %}<small>{{ event.doi }}</small>{% endif %}
+      </td>
+      <td data-label="阶段与原因">
+        <div>
+          <strong>{{ event.phase }} · {{ operations.get(event.operation, event.operation) }}</strong>
+          <p class="e2-error">{{ reasons.get(event.failure_kind, event.failure_kind or '未记录原因') }}</p>
+          <p class="text-muted">{{ event.backend }}{% if event.proxy_route %} · {{ event.proxy_route }}{% endif %}</p>
+        </div>
+      </td>
+      <td class="e2-error" data-label="响应证据">
+        <div>
+          {% if event.response %}
+          {% if event.response.http_status %}<p>HTTP {{ event.response.http_status }}</p>{% endif %}
+          {% if event.response.final_host %}<p>{{ event.response.final_host }}</p>{% endif %}
+          {% if event.response.cf_mitigated %}<p>CF-Mitigated · {{ event.response.cf_mitigated }}</p>{% endif %}
+          {% if event.response.cf_ray %}<p>Ray ID · <code>{{ event.response.cf_ray }}</code></p>{% endif %}
+          {% if event.response.login_redirect %}<p>检测到登录地址</p>{% endif %}
+          {% else %}
+          <p class="text-muted">没有响应证据</p>
+          {% endif %}
+        </div>
+      </td>
+    </tr>
+  {% endfor %}
+  </tbody>
+</table>
+{% else %}
+<p class="alert alert-info">没有匹配的抓取错误。</p>
+{% endif %}
+
+{% if previous_url or next_url %}
+<nav class="review-pagination" aria-label="抓取错误分页">
+  {% if previous_url %}<a class="btn btn-secondary" href="{{ previous_url }}">上一页</a>{% endif %}
+  <span>第 {{ page }} 页</span>
+  {% if next_url %}<a class="btn btn-secondary" href="{{ next_url }}">下一页</a>{% endif %}
+</nav>
+{% endif %}
+{% endblock %}

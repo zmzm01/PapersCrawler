@@ -56,6 +56,33 @@
   </div>
 </section>
 
+<section class="dashboard-section" aria-labelledby="run-history-title">
+  <div class="section-heading">
+    <h3 id="run-history-title">运行历史</h3>
+    <a class="btn btn-secondary" href="/source-errors">抓取错误</a>
+  </div>
+  <form id="run-history-filter" class="toolbar">
+    <label>起始日期 <input type="date" name="start" value="{{ history_start }}"></label>
+    <label>结束日期 <input type="date" name="end"></label>
+    <label>运行模式
+      <select name="mode">
+        <option value="">全部</option>
+        <option value="daily">每日</option>
+        <option value="weekly">每周</option>
+        <option value="all">全量</option>
+        <option value="custom">手动</option>
+      </select>
+    </label>
+    <button type="submit">查询</button>
+  </form>
+  <div id="run-history-results" aria-live="polite">正在读取运行历史…</div>
+  <nav aria-label="运行历史分页">
+    <button type="button" id="run-history-prev" disabled>上一页</button>
+    <button type="button" id="run-history-next" disabled>下一页</button>
+  </nav>
+</section>
+<script src="{{ url_for('static', path='/js/run-history.js') }}" defer></script>
+
 <script>
 const CHART_LABELS = {
   cr_metadata_fetched: 'CrossRef',

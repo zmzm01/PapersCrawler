@@ -188,22 +188,23 @@ def test_invalid_configuration(options):
         pool_settings(options)
 
 
-def test_pool_failure_preserves_pending_papers(pool, monkeypatch):
-    from pipeline.phase_c import phase_c_publisher
-    import pipeline.pool_access as access
+def test_legacy_pool_setting_cannot_change_production_route(monkeypatch):
+    """An old enabled APS pool setting still selects normal Phase C access."""
+    from pipeline import phase_c
+
+    papers = [{"doi": "10.1103/test", "page_url": "https://doi.org/10.1103/test"}]
     db = Mock()
-    db.get_pending_publisher_papers.return_value = [
-        {'doi': '10.1103/test', 'page_url': 'https://doi.org/10.1103/test', 'title': ''}]
-    monkeypatch.setattr(CFG, 'SKIP_PHASE_C', False)
-    monkeypatch.setattr(CFG, 'PUBLISHER_SKIP_IF_CROSSREF_ABSTRACT', False)
-    monkeypatch.setattr(CFG, 'MAX_PAPERS_PER_PHASE', 0)
-    monkeypatch.setattr(CFG, 'PHASE_C_POOL', {'enabled': True})
-    monkeypatch.setattr(access, 'run_pool_publisher', Mock(side_effect=PoolUnavailable('offline')))
-    with pytest.raises(RuntimeError, match='pool unavailable'):
-        phase_c_publisher(db, [{'publisher': 'aps'}])
-    db.update_publisher_page.assert_not_called()
-    db.record_publisher_page_failure.assert_not_called()
-    db.update_error_message.assert_not_called()
+    db.get_pending_publisher_papers.return_value = papers
+    for name, value in {
+        "SKIP_PHASE_C": False, "PUBLISHER_SKIP_IF_CROSSREF_ABSTRACT": False,
+        "MAX_PAPERS_PER_PHASE": 0, "PHASE_C_POOL": {"enabled": True},
+    }.items():
+        monkeypatch.setattr(CFG, name, value)
+    scrape = Mock()
+    monkeypatch.setattr(phase_c, "_scrape_publisher", scrape)
+    monkeypatch.setattr(phase_c.time, "sleep", Mock())
+    phase_c.phase_c_publisher(db, [{"publisher": "aps"}])
+    scrape.assert_called_once_with(db, "aps", papers)
 
 
 def test_profile_isolation_reuse_and_launch_environment(pool, monkeypatch):
@@ -341,19 +342,22 @@ def test_real_attempt_failures_record_one_paper_failure(pool, monkeypatch):
 
 
 def test_pdf_browser_route_is_independent_of_phase_c_pool(monkeypatch):
-    from pipeline.base import SCRAPER_MAP
-    from pipeline.phase_e2 import _launch_downloader
+    """The retired production pool never contributes a route to E2."""
+    from pipeline.access import access_routes
+    from pipeline.base import source_proxy
+
+    monkeypatch.setattr(CFG, 'BROWSER_PRIMARY_BACKEND', 'camoufox')
+    monkeypatch.setattr(CFG, 'BROWSER_FALLBACK_BACKEND', 'cloakbrowser')
     monkeypatch.setattr(CFG, 'PHASE_C_POOL', {'enabled': True, 'port': 17890})
-    calls = []
-    class Downloader:
-        def __init__(self, directory):
-            pass
-        def start_browser(self, proxy, backend=None):
-            calls.append(proxy)
-    for publisher in ['aps', 'optica']:
-        _launch_downloader(Mock(), publisher, Downloader, Path('/tmp/unused'),
-                           SCRAPER_MAP[publisher][2])
-    assert calls[0] is None
-    assert calls[1] == SCRAPER_MAP['optica'][2]
-    assert calls[1] is not None
-    assert calls[1]['server'] != 'http://127.0.0.1:17890'
+    monkeypatch.setattr(CFG, 'PUBLISHER_FALLBACK_PROXY_URL', 'http://127.0.0.1:12003')
+    monkeypatch.setattr(CFG, 'PUBLISHER_PROXY', {
+        'optica': {'server': 'http://127.0.0.1:12003'},
+    })
+    aps = access_routes('E2', source_proxy('aps'))
+    optica = access_routes('E2', source_proxy('optica'))
+    assert [route.name for route in aps] == ['direct', 'direct']
+    assert [route.name for route in optica] == ['source_proxy', 'source_proxy']
+    assert all(
+        route.proxy is None or route.proxy['server'] != 'http://127.0.0.1:17890'
+        for route in [*aps, *optica]
+    )
