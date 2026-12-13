@@ -1940,7 +1940,7 @@ class NatureScraper(BasePublisherScraper):
         """解析 Nature 论文页面。
 
         元数据提取来源：
-            - doi:       <meta name="dc.Identifier"> 的 content 属性
+            - doi:       优先 citation_doi，备用 dc.identifier 和 dc.Identifier
             - title:     JSON-LD (application/ld+json) 中 mainEntity.headline
             - date:      JSON-LD 中 mainEntity.datePublished
             - journal:   优先 <meta name="citation_journal_title">，
@@ -1997,9 +1997,13 @@ class NatureScraper(BasePublisherScraper):
         authors = []
 
         # ─── 从 <meta> 标签提取 DOI 和 URL ───
-        # dc.Identifier 带有 scheme="doi" 属性，精确匹配 DOI (注意 nature page 拿到的是 doi: 开头的 DOI)
-        doi_raw = self._extract_meta(sel, "dc.Identifier")
-        doi = doi_raw.removeprefix("doi:") if doi_raw else ""
+        doi = (
+            self._extract_meta(sel, "citation_doi")
+            or self._extract_meta(sel, "dc.identifier")
+            or self._extract_meta(sel, "dc.Identifier")
+        )
+        if doi.lower().startswith("doi:"):
+            doi = doi[4:].strip()
         # 从 canonical link 获取标准 URL
         url = self._extract_canonical_url(sel)
 

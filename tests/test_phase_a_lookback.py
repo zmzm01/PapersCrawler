@@ -26,12 +26,11 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
 @pytest.fixture
 def tmp_last_run(tmp_path, monkeypatch):
-    """重定向 LAST_RUN_PATH 和 STATE_DIR 到 tmp_path，并重置 CFG 字段。"""
+    """重定向 LAST_RUN_PATH 到 tmp_path，并重置 CFG 字段。"""
     from config import CFG
     import pipeline.phase_a as phase_a_module
 
     monkeypatch.setattr(phase_a_module, "LAST_RUN_PATH", tmp_path / "last_run.json")
-    monkeypatch.setattr(phase_a_module, "STATE_DIR", tmp_path)
 
     # 记录原值用于恢复
     original_default = CFG.CROSSREF_LOOKBACK_DAYS
@@ -96,7 +95,6 @@ def test_save_creates_state_dir(tmp_last_run):
     # 重新指向不存在的子目录
     import pipeline.phase_a as phase_a_module
     phase_a_module.LAST_RUN_PATH = nested / "last_run.json"
-    phase_a_module.STATE_DIR = nested
     _save_last_run_date("2026-07-20")
     assert (nested / "last_run.json").exists()
 

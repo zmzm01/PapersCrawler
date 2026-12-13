@@ -178,3 +178,48 @@ def test_fallback_logs_merged_metadata_quality(tmp_path, monkeypatch, caplog):
             "SELECT cr_metadata_fetched_status FROM papers WHERE doi='10/complete'"
         ).fetchone()[0] == "failed"
         client.close.assert_called_once()
+
+
+@pytest.mark.parametrize("recover", [True, False])
+def test_mismatch_retry_is_bounded_and_diagnosed(recover, caplog):
+    """Never return a mismatched work, including after exhausting retries."""
+    from unittest.mock import Mock
+
+    wrong = _Response({"doi": "https://doi.org/10/test-other", "id": "W2"})
+    right = _Response({"doi": "https://doi.org/10/TEST", "id": "W1"})
+    session = Mock(headers={})
+    session.get.side_effect = [wrong, right if recover else wrong]
+    with OpenAlexClient(
+        session=session, max_retries=2, backoff_max_seconds=0,
+        requests_per_second=1000,
+    ) as client:
+        if recover:
+            assert client.fetch_by_doi("10/test").openalex_id == "W1"
+        else:
+            with pytest.raises(ValueError, match="attempt=2/2"):
+                client.fetch_by_doi("10/test")
+        assert client.request_count == 2
+    assert "observed='10/test-other' work='W2' http=200" in caplog.text
+
+
+def test_phase_b_retries_only_older_mismatches_without_crossref(tmp_path, monkeypatch):
+    """A retry is independent of today's Crossref discovery queue."""
+    from datetime import datetime
+    from unittest.mock import Mock
+    from pipeline import phase_b
+
+    monkeypatch.setattr(phase_b.CFG, "SKIP_PHASE_B", False)
+    monkeypatch.setattr(phase_b.CFG, "OPENALEX_ENABLED", True)
+    fallback = Mock()
+    monkeypatch.setattr(phase_b, "_fetch_openalex_fallbacks", fallback)
+    with DatabaseClient(tmp_path / "papers.db") as database:
+        database.init_db_papers()
+        database.conn.executemany(
+            """INSERT INTO papers (doi, cr_metadata_fetched_status,
+               openalex_metadata_fetched_status, openalex_metadata_fetched_error,
+               openalex_metadata_fetched_date)
+               VALUES (?, 'success', 'failed', 'OpenAlex returned a different DOI', ?)""",
+            [("10/old", "2001-01-01"), ("10/recent", str(datetime.now()))],
+        )
+        phase_b.phase_b_crossref(database)
+        assert [doi for doi, _ in fallback.call_args.args[1]] == ["10/old"]

@@ -140,15 +140,21 @@ def phase_b_crossref(db):
     paper_tasks = db.get_pendings("cr_metadata_fetched_status")
     if CFG.MAX_PAPERS_PER_PHASE:
         paper_tasks = paper_tasks[:CFG.MAX_PAPERS_PER_PHASE]
+    remaining = (max(0, CFG.MAX_PAPERS_PER_PHASE - len(paper_tasks))
+                 if CFG.MAX_PAPERS_PER_PHASE else 50)
+    retries = []
+    if CFG.OPENALEX_ENABLED and remaining and hasattr(type(db), "get_openalex_mismatches"):
+        retries = db.get_openalex_mismatches(min(50, remaining))
     if not paper_tasks:
-        logger.info("Phase B: no pending papers")
+        _fetch_openalex_fallbacks(db, [(doi, str(datetime.now())) for doi in retries])
+        logger.info("Phase B: no pending Crossref papers")
         return
 
     crClient = CrossrefClient(
         mailto=CFG.CROSSREF_MAILTO, timeout=CFG.REQUEST_TIMEOUT,
     )
     logger.info(f"Phase B: {len(paper_tasks)} papers pending")
-    openalex_fallback_tasks = []
+    openalex_fallback_tasks = [(doi, str(datetime.now())) for doi in retries]
 
     for paper_task in paper_tasks:
         paperDOI = paper_task["doi"]

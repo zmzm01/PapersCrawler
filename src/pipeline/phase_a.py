@@ -3,13 +3,13 @@ Phase A: RSS Feed fetching and CrossRef journal querying.
 """
 
 import json
-from datetime import datetime, timedelta, date
-
 import logging
+from datetime import date, datetime, timedelta
+from pathlib import Path
+from tempfile import NamedTemporaryFile
 
-from config import (
-    CFG, RAW_RSS_DIR, LAST_RUN_PATH, STATE_DIR,
-)
+from pipeline.run_history import record_phase_issue
+from config import CFG, LAST_RUN_PATH, RAW_RSS_DIR
 from pipeline.base import load_journal_overrides, journal_effective
 from sources.rss import RSSProcessor
 from sources.crossref import CrossrefClient
@@ -22,7 +22,7 @@ logger = logging.getLogger(__name__)
 # ==================================================================
 
 def _load_last_run_date() -> str | None:
-    """读取 Phase A-CR 上次成功运行的日期（YYYY-MM-DD）。
+    """读取 Phase A-CR 的回溯起点（YYYY-MM-DD）。
 
     首次运行（文件不存在）返回 None — 此时回溯窗口退化为 1 天。
     文件格式异常时记录警告并返回 None（保守行为）。
@@ -32,24 +32,35 @@ def _load_last_run_date() -> str | None:
     try:
         with open(LAST_RUN_PATH, "r", encoding="utf-8") as f:
             data = json.load(f)
-        return data.get("last_successful_run")
+        if isinstance(data, dict):
+            value = data.get("retry_from") or data.get("last_successful_run")
+            if isinstance(value, str):
+                return value
+        return None
     except (json.JSONDecodeError, OSError) as e:
         logger.warning(f"Failed to read {LAST_RUN_PATH.name}: {e}, "
                        f"falling back to default lookback")
         return None
 
 
-def _save_last_run_date(run_date: str) -> None:
-    """写入 Phase A-CR 成功运行的日期到 last_run.json。
+def _save_last_run_date(run_date: str, *, retry: bool = False) -> None:
+    """将 Phase A-CR 的回溯起点原子写入 last_run.json。
 
-    原子写入：先写 .tmp 再 rename，避免崩溃中途导致文件损坏。
+    首次运行不完整时写入本轮查询的起始日期。完成后保存成功日期。
     """
     try:
-        STATE_DIR.mkdir(parents=True, exist_ok=True)
-        tmp_path = LAST_RUN_PATH.with_suffix(".json.tmp")
-        with open(tmp_path, "w", encoding="utf-8") as f:
-            json.dump({"last_successful_run": run_date}, f, indent=2)
-        tmp_path.replace(LAST_RUN_PATH)
+        LAST_RUN_PATH.parent.mkdir(parents=True, exist_ok=True)
+        key = "retry_from" if retry else "last_successful_run"
+        with NamedTemporaryFile(
+            mode="w", encoding="utf-8", dir=LAST_RUN_PATH.parent, delete=False,
+        ) as staged:
+            tmp_path = Path(staged.name)
+            try:
+                json.dump({key: run_date}, staged, indent=2)
+                staged.close()
+                tmp_path.replace(LAST_RUN_PATH)
+            finally:
+                tmp_path.unlink(missing_ok=True)
     except OSError as e:
         logger.warning(f"Failed to write {LAST_RUN_PATH.name}: {e}")
 
@@ -147,17 +158,16 @@ def phase_a_rss(db, publishers, use_overrides=False):
                 if CFG.SKIP_NATURE_NEWS and "/d41586-" in paperDOI:
                     logger.debug(f"Skipping Nature news: {paperDOI}")
                     continue
-                inserted = db.insert_rss_basicinfo(
+                db.insert_rss_basicinfo(
                     paperDOI, paper.title, paper.url,
-                    journal_name, publisher, paper.date,
+                    journal_name, publisher, paper.date, created_date=timestamp,
                 )
-                if inserted is not False:
-                    db.insert_paper_created_date(paperDOI, timestamp)
 
         except Exception as e:
             recorder = getattr(type(db), "record_run_counter", None)
             if recorder is not None:
                 recorder(db, "A-RSS", type(e).__name__)
+            record_phase_issue(db, "A-RSS", journalid, e)
             logger.error(f"RSS fetch failed [{journalid}]: {e}")
 
     close_processor = getattr(rsspro, "close", None)
@@ -188,16 +198,17 @@ def phase_a_crossref(db, publishers, use_overrides=False):
         return
     logger.info("--- Phase A-CR: CrossRef journal query ---")
 
-    timestamp = datetime.now().strftime("%Y%m%d")
-    to_date = date.today().isoformat()
+    today = date.today()
+    timestamp = today.strftime("%Y%m%d")
+    to_date = today.isoformat()
     lookback_days = _compute_lookback_days()
-    from_date = (date.today() - timedelta(days=lookback_days)).isoformat()
+    from_date = (today - timedelta(days=lookback_days)).isoformat()
     logger.info(f"Query window: {from_date} ~ {to_date} (lookback={lookback_days}d)")
 
     client = CrossrefClient(mailto=CFG.CROSSREF_MAILTO)
     overrides = load_journal_overrides() if use_overrides else {}
     seen_issns = set()    # 去重：相同 ISSN 只请求一次
-    any_success = False
+    had_failure = False
 
     for journal in publishers:
         if not journal_effective(journal, overrides, "cr_enabled"):
@@ -215,13 +226,11 @@ def phase_a_crossref(db, publishers, use_overrides=False):
         journal_name = journal["name"]
         publisher = journal["publisher"]
 
-        any_success_in_journal = False
         try:
             papers = client.fetch_by_journal(issn, from_date, to_date)
             logger.info(f"{journal['id']}: found {len(papers)} papers via CrossRef")
 
             for paper in papers:
-                any_success_in_journal = True
                 if not paper.doi:
                     continue
                 if CFG.SKIP_NATURE_NEWS and "/d41586-" in (paper.doi or ""):
@@ -241,22 +250,22 @@ def phase_a_crossref(db, publishers, use_overrides=False):
                         publisher=publisher,
                         date=paper.published,
                         source="crossref",
+                        created_date=timestamp,
                     )
                     if inserted is False:
                         db.append_discovery_source(paper.doi, "crossref")
-                    else:
-                        db.insert_paper_created_date(paper.doi, timestamp)
-            any_success = any_success or any_success_in_journal
-
         except Exception as e:
+            had_failure = True
             recorder = getattr(type(db), "record_run_counter", None)
             if recorder is not None:
                 recorder(db, "A-CR", type(e).__name__)
+            record_phase_issue(db, "A-CR", journal["id"], e)
             logger.error(f"CrossRef journal query failed [{journal['id']}]: {e}")
 
-    # 智能回溯：记录本次成功日期，供下次决策（仅当至少有一个 journal 成功处理）
-    if any_success:
+    if seen_issns and not had_failure:
         _save_last_run_date(to_date)
+    elif had_failure and _load_last_run_date() is None:
+        _save_last_run_date(from_date, retry=True)
     close_client = getattr(client, "close", None)
     if close_client:
         close_client()

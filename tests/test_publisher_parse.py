@@ -117,14 +117,18 @@ def test_meta_based_scrapers_extract_pdf_url(scraper_class):
     assert paper.pdf_url == "https://publisher.test/paper.pdf"
 
 
-def test_nature_scraper_extracts_article_in_press_reference_pdf():
-    """Nature Article in Press pages expose the ``_reference.pdf`` endpoint."""
+@pytest.mark.parametrize(
+    ("meta_name", "doi_prefix"),
+    [("citation_doi", ""), ("dc.identifier", "doi:"), ("dc.Identifier", "DOI:")],
+)
+def test_nature_scraper_extracts_article_in_press_reference_pdf(meta_name, doi_prefix):
+    """Current and legacy Nature DOI tags identify the article and its PDF."""
     import tempfile
 
     html = """
     <html><head>
     <meta name="dc.type" content="OriginalPaper"/>
-    <meta name="dc.Identifier" content="doi:10.1038/s41467-026-77754-z"/>
+    <meta name="META_NAME" content="DOI_PREFIX10.1038/s41467-026-77754-z"/>
     <link rel="canonical" href="https://www.nature.com/articles/s41467-026-77754-z"/>
     <script type="application/ld+json">
     {"mainEntity": {"headline": "Article in Press", "author": []}}
@@ -133,7 +137,7 @@ def test_nature_scraper_extracts_article_in_press_reference_pdf():
     <a data-test="download-pdf"
        href="/articles/s41467-026-77754-z_reference.pdf">Download PDF</a>
     </body></html>
-    """
+    """.replace("META_NAME", meta_name).replace("DOI_PREFIX", doi_prefix)
     with tempfile.TemporaryDirectory() as tmpdir:
         html_path = os.path.join(tmpdir, "nature-article-in-press.html")
         with open(html_path, "w") as output:
@@ -143,6 +147,7 @@ def test_nature_scraper_extracts_article_in_press_reference_pdf():
         scraper.fetch_page(html_path=html_path)
         paper = scraper.parse_page()
 
+    assert paper.doi == "10.1038/s41467-026-77754-z"
     assert paper.pdf_url == (
         "https://www.nature.com/articles/"
         "s41467-026-77754-z_reference.pdf"

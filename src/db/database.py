@@ -468,6 +468,13 @@ class DatabaseClient:
             "ON paper_fulltext_locations(doi, priority, id)"
         )
         self.conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_fulltext_locations_doi_lookup "
+            "ON paper_fulltext_locations(LOWER(doi), priority, id)"
+        )
+        self.conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_papers_doi_lookup ON papers(LOWER(doi))"
+        )
+        self.conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_download_events_date "
             "ON fulltext_download_events(local_date)"
         )
@@ -914,37 +921,33 @@ class DatabaseClient:
     # Phase A: RSS 基本信息写入
     # ==================================================================
 
-    def insert_rss_basicinfo(self, doi, title, link, journal, publisher, updated):
+    def insert_rss_basicinfo(
+        self, doi, title, link, journal, publisher, updated, *, created_date=None,
+    ):
         """
         Phase A 专用: 将 RSS 抓取的论文基本信息写入数据库。
 
         相同 DOI 已存在时保留原记录。
         自动设置 discovery_source = 'rss'。
 
-        Args:
-            doi:       论文 DOI
-            title:     论文标题 (来自 RSS)
-            link:      论文页面 URL (来自 RSS, 存储在 page_url 列)
-            journal:   期刊名称
-            publisher: 出版社标识
-            updated:   RSS 中显示的发布/更新日期 (存储在 paperdate_rss 列)
+        Parameters
+        ----------
+        doi, title, link, journal, publisher : str
+            论文 DOI、标题、文章 URL、期刊名称和出版社标识。
+        updated : str
+            RSS 显示的发布或更新日期。
+        created_date : str, optional
+            与论文记录一起写入的入库日期。
 
         Returns
         -------
         bool
             DOI 实际插入时为 True。
         """
-        # DOI 规范为小写（DOI 本身大小写不敏感，避免 RSS/CrossRef 双插不同大小写副本）
-        cursor = self.conn.execute(
-            """
-            INSERT INTO papers (doi, title, page_url, journal, publisher,
-                                paperdate_rss, discovery_source)
-            VALUES (?, ?, ?, ?, ?, ?, 'rss') ON CONFLICT(doi) DO NOTHING
-            """,
-            (doi.lower(), title, link, journal, publisher, updated),
+        return self.insert_paper_basicinfo(
+            doi, title, link, journal, publisher, updated, "rss",
+            created_date=created_date,
         )
-        self.conn.commit()
-        return cursor.rowcount == 1
 
     def insert_paper_created_date(self, doi, created_date):
         """
@@ -963,22 +966,25 @@ class DatabaseClient:
         )
         self.conn.commit()
 
-    def insert_paper_basicinfo(self, doi, title, link, journal, publisher,
-                                date, source):
+    def insert_paper_basicinfo(
+        self, doi, title, link, journal, publisher, date, source, *, created_date=None,
+    ):
         """
         通用: 将论文基本信息和发现来源写入数据库。
 
         适用于 RSS 和 CrossRef 发现两条路径，通过 source 参数区分。
         相同 DOI 已存在时保留原记录。
 
-        Args:
-            doi:       论文 DOI
-            title:     论文标题
-            link:      论文页面 URL (page_url 列)
-            journal:   期刊名称
-            publisher: 出版社标识
-            date:      发布日期 (paperdate_rss 列)
-            source:    发现来源，如 "rss" / "crossref"
+        Parameters
+        ----------
+        doi, title, link, journal, publisher : str
+            论文 DOI、标题、文章 URL、期刊名称和出版社标识。
+        date : str
+            存入 ``paperdate_rss`` 的发布日期。
+        source : str
+            发现来源，例如 ``rss`` 或 ``crossref``。
+        created_date : str, optional
+            与论文记录一起写入的入库日期。
 
         Returns
         -------
@@ -989,10 +995,10 @@ class DatabaseClient:
         cursor = self.conn.execute(
             """
             INSERT INTO papers (doi, title, page_url, journal, publisher,
-                                paperdate_rss, discovery_source)
-            VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(doi) DO NOTHING
+                                paperdate_rss, discovery_source, created_date)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(doi) DO NOTHING
             """,
-            (doi.lower(), title, link, journal, publisher, date, source),
+            (doi.lower(), title, link, journal, publisher, date, source, created_date),
         )
         self.conn.commit()
         return cursor.rowcount == 1
@@ -3271,6 +3277,29 @@ class DatabaseClient:
         """
         cur = self.conn.execute("SELECT * FROM papers ORDER BY created_date DESC")
         return cur.fetchall()
+
+    def get_openalex_mismatches(self, limit):
+        """List unresolved DOI mismatches from earlier days, oldest first.
+
+        Parameters
+        ----------
+        limit : int
+            Maximum number of records to retry.
+
+        Returns
+        -------
+        list of str
+            DOIs eligible for an independent OpenAlex retry.
+        """
+        return [row[0] for row in self.conn.execute(
+            """SELECT doi FROM papers
+               WHERE openalex_metadata_fetched_status = 'failed'
+                 AND openalex_metadata_fetched_error LIKE '%OpenAlex returned a different DOI%'
+                 AND openalex_metadata_fetched_date < ?
+                 AND cr_metadata_fetched_status <> 'pending'
+               ORDER BY openalex_metadata_fetched_date, doi LIMIT ?""",
+            (datetime.now().date().isoformat(), limit),
+        )]
 
     def publisher_rate_limited(self, publisher):
         """Return whether a previously observed HTTP 429 is still active."""

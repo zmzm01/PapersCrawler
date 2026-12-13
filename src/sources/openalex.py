@@ -6,6 +6,7 @@ performs DOI singleton lookups and never downloads files from OpenAlex.
 
 from __future__ import annotations
 
+import logging
 import random
 import threading
 import time
@@ -17,6 +18,8 @@ from urllib.parse import quote, unquote, urlsplit
 import requests
 
 from sources.retry import retry_after_seconds
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -154,7 +157,16 @@ class OpenAlexClient:
                 if observed:
                     normalized = unquote(urlsplit(observed).path.lstrip("/")).lower()
                     if normalized != clean_doi.lower():
-                        raise ValueError("OpenAlex returned a different DOI")
+                        message = (
+                            f"OpenAlex returned a different DOI: requested={clean_doi!r} "
+                            f"observed={normalized[:256]!r} work={str(work.get('id'))[:100]!r} "
+                            f"http={response.status_code} attempt={attempt + 1}/{self.max_retries}"
+                        )
+                        logger.warning("%s", message)
+                        if attempt + 1 >= self.max_retries:
+                            raise ValueError(message)
+                        time.sleep(min(self.backoff_max_seconds, 2 ** attempt))
+                        continue
                 return self.parse_work(work, clean_doi)
             except (OpenAlexNotFoundError, OpenAlexAccessDenied):
                 raise

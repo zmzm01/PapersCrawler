@@ -105,11 +105,8 @@ def test_phase_a_rss_success_skip_and_failure(monkeypatch, tmp_path):
         def is_doi_skipped(self, doi):
             return doi == "10/skipped"
 
-        def insert_rss_basicinfo(self, *args):
-            self.inserted.append(args)
-
-        def insert_paper_created_date(self, *args):
-            self.inserted.append(args)
+        def insert_rss_basicinfo(self, doi, *args, created_date):
+            self.inserted.append((doi, created_date))
 
     monkeypatch.setattr(phase_a, "RSSProcessor", FakeRSS)
     monkeypatch.setattr(phase_a, "RAW_RSS_DIR", tmp_path / "raw")
@@ -128,7 +125,9 @@ def test_phase_a_rss_success_skip_and_failure(monkeypatch, tmp_path):
     ]
     database = FakeDB()
     phase_a.phase_a_rss(database, publishers, use_overrides=False)
-    assert any(row[0] == "10/new" for row in database.inserted)
+    assert len(database.inserted) == 1
+    assert database.inserted[0][0] == "10/new"
+    assert len(database.inserted[0][1]) == 8
     assert (tmp_path / "raw" / "ok.xml").read_text(encoding="utf-8") == "xml"
 
     monkeypatch.setattr(phase_a.CFG, "SKIP_PHASE_A_RSS", True)
@@ -174,12 +173,9 @@ def test_phase_a_crossref_deduplicates_and_records_success(monkeypatch, tmp_path
         def insert_paper_basicinfo(self, **kwargs):
             self.actions.append(("insert", kwargs))
 
-        def insert_paper_created_date(self, *args):
-            self.actions.append(("date", args))
-
-    saved = []
     monkeypatch.setattr(phase_a, "CrossrefClient", FakeClient)
-    monkeypatch.setattr(phase_a, "_save_last_run_date", saved.append)
+    checkpoint = tmp_path / "last_run.json"
+    monkeypatch.setattr(phase_a, "LAST_RUN_PATH", checkpoint)
     monkeypatch.setattr(phase_a, "_compute_lookback_days", lambda: 2)
     monkeypatch.setattr(phase_a.CFG, "SKIP_PHASE_A_CR", False)
     monkeypatch.setattr(phase_a.CFG, "SKIP_NATURE_NEWS", True)
@@ -198,9 +194,17 @@ def test_phase_a_crossref_deduplicates_and_records_success(monkeypatch, tmp_path
     ]
     database = FakeDB()
     phase_a.phase_a_crossref(database, publishers)
-    assert saved
-    assert [action[0] for action in database.actions] == ["append", "insert", "date"]
+    initial_retry = json.loads(checkpoint.read_text())
+    assert initial_retry.keys() == {"retry_from"}
+    assert [action[0] for action in database.actions] == ["append", "insert"]
+    assert len(database.actions[1][1]["created_date"]) == 8
     assert phase_a.phase_a_crossref(database, publishers) is None
+    assert json.loads(checkpoint.read_text()) == initial_retry
+    phase_a.phase_a_crossref(database, [publishers[0]])
+    assert json.loads(checkpoint.read_text()).keys() == {"last_successful_run"}
+    successful_checkpoint = checkpoint.read_text()
+    phase_a.phase_a_crossref(database, publishers)
+    assert checkpoint.read_text() == successful_checkpoint
     monkeypatch.setattr(phase_a.CFG, "SKIP_PHASE_A_CR", True)
     assert phase_a.phase_a_crossref(database, publishers) is None
 
