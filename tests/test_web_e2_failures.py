@@ -189,3 +189,27 @@ def test_upload_size_and_disk_error_preserve_failed_state(e2_queue, monkeypatch)
     with pytest.raises(OSError, match="test filesystem failure"):
         client.post(endpoint, content=PDF, headers=headers)
     assert _parse_state(database_path, 1)[:2] == ("failed", "PDF 403")
+
+
+@pytest.mark.parametrize("legacy", [True, False])
+def test_deferred_pdf_upload(e2_queue, legacy):
+    """Expose cooldown and quota rows until a single successful upload."""
+    client, database_path, _ = e2_queue
+    with DatabaseClient(database_path) as database:
+        database.conn.execute("UPDATE papers SET publisher = 'aps' WHERE id = 5")
+        database.conn.execute(
+            "INSERT INTO publisher_rate_limits VALUES ('aps', 4102444800)"
+        )
+        if not legacy:
+            database.record_e2_deferral("10.1234/clear", "daily_limit")
+        database.conn.commit()
+    page = "/e2-failures?search=clear"
+    html = client.get(page).text
+    assert "Clear Paper" in html
+    assert ("出版社当前处于冷却期" if legacy else "当日下载总额已用完") in html
+    endpoint = "/api/e2-failures/5/pdf"
+    headers = {"Content-Type": "application/pdf"}
+    assert client.post(endpoint, content=PDF, headers=headers).status_code == 200
+    assert "Clear Paper" not in client.get(page).text
+    assert client.post(endpoint, content=PDF, headers=headers).status_code == 409
+    assert _parse_state(database_path, 5) == ("pending", None, None)

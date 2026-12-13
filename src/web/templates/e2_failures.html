@@ -1,9 +1,9 @@
 {% extends "base.html" %}
-{% block title %}Phase E2 失败{% endblock %}
+{% block title %}Phase E2 失败与延期{% endblock %}
 {% block content %}
 <header class="page-header">
   <div>
-    <h2>Phase E2 失败</h2>
+    <h2>Phase E2 失败与延期</h2>
     <p class="page-intro">打开论文来源手动下载 PDF，再上传到解析队列。已有 PDF 可以直接重试解析。</p>
   </div>
 </header>
@@ -22,7 +22,7 @@
   <thead>
     <tr>
       <th scope="col">论文</th>
-      <th scope="col">失败信息</th>
+      <th scope="col">处理状态</th>
       <th scope="col">处理</th>
     </tr>
   </thead>
@@ -55,8 +55,16 @@
         </details>
         {% endif %}
       </td>
-      <td data-label="失败信息">
+      <td data-label="处理状态">
         <div>
+          {% if paper.defer_reason %}
+          <span class="badge badge-warning">{{ '待下载' if paper.defer_reason == 'cooldown_hint' else '延期' }}</span>
+          <p>{{ {'daily_limit': '当日下载总额已用完', 'publisher_limit': '当日出版社下载额度已用完',
+                  'already_reserved': '今天已预留下载名额', 'publisher_cooldown': '上次下载时出版社处于冷却期',
+                  'cooldown_hint': '出版社当前处于冷却期', 'rate_limited': '下载来源限流',
+                  'source_cooldown': '下载来源冷却中'}.get(paper.defer_reason, '等待下次下载') }}</p>
+          {% endif %}
+          {% if not paper.defer_reason or paper.mineru_parse_error %}
           {% if paper.mineru_parse_status == 'failed' %}
           <span class="badge badge-failed">失败</span>
           {% else %}
@@ -66,13 +74,14 @@
           <span class="text-muted">{{ paper.mineru_parse_date[:16] }}</span>
           {% endif %}
           <p class="e2-error">{{ paper.mineru_parse_error or '未记录失败原因' }}</p>
+          {% endif %}
         </div>
       </td>
       <td data-label="处理">
         {% if paper.path_unavailable %}
         <span class="text-muted">本地 PDF 目录不可用</span>
         {% elif paper.eligible %}
-        <form class="e2-upload" data-e2-upload
+        <form autocomplete="off" class="e2-upload" data-e2-upload
               data-endpoint="/api/e2-failures/{{ paper.id }}/pdf{% if paper.local_pdf %}?reuse=true{% endif %}"
               data-limit="{{ upload_limit_mib * 1024 * 1024 }}">
           {% if paper.local_pdf %}
@@ -80,7 +89,7 @@
           <button type="submit" class="btn btn-secondary">重试解析</button>
           {% else %}
           <label class="form-label">选择论文 PDF
-            <input type="file" accept="application/pdf,.pdf" required>
+            <input type="file" name="pdf-{{ paper.id }}" autocomplete="off" accept="application/pdf,.pdf" required>
           </label>
           <button type="submit" class="btn btn-primary">上传 PDF</button>
           {% endif %}
@@ -102,7 +111,7 @@
 </nav>
 {% endif %}
 {% else %}
-<div class="alert alert-info">{% if search %}没有匹配的 E2 失败条目。{% else %}没有待处理的 E2 失败条目。{% endif %}</div>
+<div class="alert alert-info">{% if search %}没有匹配的 E2 失败与延期条目。{% else %}没有待处理的 E2 失败与延期条目。{% endif %}</div>
 {% endif %}
 <script src="/static/js/e2-failures.js" defer></script>
 {% endblock %}

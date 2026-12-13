@@ -22,6 +22,34 @@ def pdf_directory_name(doi: str) -> str:
     return doi.replace("/", "_").replace("\\", "_").replace("..", "_")
 
 
+def local_pdf_path(root: Path, doi: str) -> Path:
+    """Resolve the regular per-paper PDF location under the configured root.
+
+    Parameters
+    ----------
+    root : Path
+        MinerU output directory.
+    doi : str
+        Stored paper DOI.
+
+    Returns
+    -------
+    Path
+        Paper PDF path under the configured root.
+
+    Raises
+    ------
+    ValueError
+        The directory name is invalid or the destination uses a symbolic link.
+    """
+    root = root.resolve()
+    directory = root / pdf_directory_name(doi)
+    path = directory / "paper.pdf"
+    if directory.parent != root or directory.is_symlink() or path.is_symlink():
+        raise ValueError("Unsafe local PDF path")
+    return path
+
+
 def is_valid_pdf_file(path: Path) -> bool:
     """Check whether a readable file has the PDF signature.
 

@@ -67,6 +67,7 @@ def test_access_evidence_reaches_phase_events_and_filtered_page(tmp_path, monkey
     downloader = BasePublisherScraper(tmp_path)
 
     def download(url, page_url=None):
+        downloader._record_pdf_transport(route="requests_direct", requested_url=url)
         downloader._check_pdf_response(_challenge(url))
 
     downloader.download_pdf = download
@@ -99,6 +100,7 @@ def test_access_evidence_reaches_phase_events_and_filtered_page(tmp_path, monkey
     request = Request({"type": "http", "method": "GET", "path": "/source-errors", "headers": []})
     listing = web_app.source_errors_page(request).body.decode()
     assert "来源预热" in listing and "PDF 请求" in listing
+    assert "requests_direct" in listing
     assert "没有响应证据" in listing and "old-secret" not in listing
     filtered = web_app.source_errors_page(request, phase="E2", doi=second_doi.upper()).body.decode()
     assert "HTTP 403" in filtered and RAY_ID in filtered

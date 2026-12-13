@@ -1706,6 +1706,14 @@ class BasePublisherScraper:
             raise RuntimeError("not_yet_published: Accepted Paper has no PDF")
 
         logger.debug(f"下载 PDF: {pdf_url}")
+        if getattr(self, "browser_only_pdf", False):
+            payload = self._browser_nav_download(
+                pdf_url, timeout=self._download_timeout(timeout),
+            )
+            self._check_pdf_verification(payload)
+            if not self._is_pdf_bytes(payload):
+                raise RuntimeError("Invalid PDF content from browser navigation")
+            return payload
         try:
             ua = self.page.evaluate("navigator.userAgent")
         except Exception:

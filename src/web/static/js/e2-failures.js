@@ -8,11 +8,31 @@ const e2Errors = {
 };
 
 document.querySelectorAll('[data-e2-upload]').forEach(form => {
+  const input = form.querySelector('input[type="file"]');
+  const button = form.querySelector('button');
+  let selected = null;
+  function clearSelection() {
+    selected = null;
+    input.value = '';
+    button.disabled = true;
+  }
+  if (input) {
+    clearSelection();
+    window.addEventListener('pageshow', clearSelection);
+    window.addEventListener('pagehide', clearSelection);
+    input.addEventListener('change', () => {
+      selected = input.files[0];
+      button.disabled = !selected;
+    });
+  }
   form.addEventListener('submit', async event => {
     event.preventDefault();
-    const input = form.querySelector('input[type="file"]');
+    if (button.disabled) return;
     const file = input?.files[0];
-    const button = form.querySelector('button');
+    if (input && (!file || file !== selected)) {
+      clearSelection();
+      return;
+    }
     const status = form.querySelector('[role="status"]');
     status.hidden = false;
     if (file && file.size > Number(form.dataset.limit)) {
@@ -38,9 +58,12 @@ document.querySelectorAll('[data-e2-upload]').forEach(form => {
         if (input) input.disabled = false;
         return;
       }
-      if (input) input.closest('label').hidden = true;
+      if (input) {
+        clearSelection();
+        input.closest('label').hidden = true;
+      }
       button.hidden = true;
-      status.textContent = '已加入队列，将由下次 E2 运行解析。';
+      status.textContent = (file ? file.name + ' · ' : '') + '已加入队列，将由下次 E2 运行解析。';
     } catch {
       status.textContent = '连接失败，请刷新列表确认状态。';
       button.disabled = false;

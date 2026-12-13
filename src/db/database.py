@@ -89,6 +89,21 @@ E2_FAILURE_SQL = """
      AND lower(mineru_parse_error) NOT LIKE '%non_research%'
      AND lower(mineru_parse_error) NOT LIKE 'nonresearchpageerror:%'))
 """
+# NULL allows legacy rows to surface during a live cooldown. An empty
+# string suppresses that inference after explicit requeue or completion.
+E2_DEFER_SQL = f"""
+CASE WHEN mineru_parse_status = 'pending' AND mineru_pdf_manual = 0
+     AND ({E2_SCREEN_ELIGIBLE_SQL})
+     AND (trim(coalesce(mineru_parse_error, '')) = '' OR {E2_FAILURE_SQL})
+THEN coalesce(mineru_defer_reason, CASE WHEN EXISTS (
+    SELECT 1 FROM publisher_rate_limits AS limits
+    WHERE limits.publisher = papers.publisher
+      AND limits.retry_at > CAST(strftime('%s','now') AS INTEGER)
+) THEN 'cooldown_hint' END) END
+"""
+E2_RECOVERY_SQL = (
+    f"(({E2_FAILURE_SQL} OR ({E2_DEFER_SQL}) <> ''))"
+)
 
 
 # ------------------------------------------------------------------
@@ -627,6 +642,7 @@ class DatabaseClient:
             "mineru_parse_error TEXT",
             "mineru_parse_date TEXT",
             "mineru_pdf_manual INTEGER NOT NULL DEFAULT 0",
+            "mineru_defer_reason TEXT",
             "mineru_fulltext TEXT",
             "mineru_output_dir TEXT",
         ]
@@ -2413,6 +2429,52 @@ class DatabaseClient:
             doi, publisher, daily_max, publisher_daily_max,
         ).status == "reserved"
 
+    def _fulltext_download_availability(
+        self, doi, publisher, daily_max, publisher_daily_max, local_date,
+    ):
+        if self.conn.execute(
+            """SELECT 1 FROM fulltext_download_events
+               WHERE local_date = ? AND doi = ? LIMIT 1""",
+            (local_date, doi),
+        ).fetchone():
+            return PdfDownloadReservation("already_reserved")
+        total, source = self.conn.execute(
+            """SELECT COUNT(*), COUNT(CASE WHEN publisher = ? THEN 1 END)
+               FROM fulltext_download_events
+               WHERE local_date = ? AND status != 'skipped'""",
+            (publisher or "__unknown__", local_date),
+        ).fetchone()
+        if total >= int(daily_max):
+            return PdfDownloadReservation("daily_limit", total, int(daily_max))
+        if source >= int(publisher_daily_max):
+            return PdfDownloadReservation("publisher_limit", source, int(publisher_daily_max))
+        return PdfDownloadReservation("available")
+
+    def check_fulltext_download(
+        self, doi, publisher, daily_max=3, publisher_daily_max=2,
+    ) -> PdfDownloadReservation:
+        """Check current download limits without recording a reservation.
+
+        Parameters
+        ----------
+        doi : str
+            DOI to check for an existing daily reservation.
+        publisher : str
+            Source whose per-publisher limit applies.
+        daily_max : int, optional
+            Project-wide daily download limit.
+        publisher_daily_max : int, optional
+            Daily download limit for this source.
+
+        Returns
+        -------
+        PdfDownloadReservation
+            Availability or the reason the attempt must wait.
+        """
+        return self._fulltext_download_availability(
+            doi, publisher, daily_max, publisher_daily_max, self._local_date(),
+        )
+
     def reserve_fulltext_download(
         self, doi, publisher, daily_max=3, publisher_daily_max=2,
     ):
@@ -2430,32 +2492,12 @@ class DatabaseClient:
         local_date = self._local_date()
         try:
             self.conn.execute("BEGIN IMMEDIATE")
-            total = self.conn.execute(
-                "SELECT COUNT(*) FROM fulltext_download_events "
-                "WHERE local_date = ? AND status != 'skipped'",
-                (local_date,),
-            ).fetchone()[0]
-            source = self.conn.execute(
-                "SELECT COUNT(*) FROM fulltext_download_events "
-                "WHERE local_date = ? AND publisher = ? AND status != 'skipped'",
-                (local_date, publisher or "__unknown__"),
-            ).fetchone()[0]
-            already_claimed = self.conn.execute(
-                "SELECT 1 FROM fulltext_download_events "
-                "WHERE local_date = ? AND doi = ? LIMIT 1",
-                (local_date, doi),
-            ).fetchone()
-            if already_claimed:
+            availability = self._fulltext_download_availability(
+                doi, publisher, daily_max, publisher_daily_max, local_date,
+            )
+            if availability.status != "available":
                 self.conn.rollback()
-                return PdfDownloadReservation("already_reserved")
-            if total >= int(daily_max):
-                self.conn.rollback()
-                return PdfDownloadReservation("daily_limit", total, int(daily_max))
-            if source >= int(publisher_daily_max):
-                self.conn.rollback()
-                return PdfDownloadReservation(
-                    "publisher_limit", source, int(publisher_daily_max),
-                )
+                return availability
             self.conn.execute(
                 """INSERT INTO fulltext_download_events
                    (doi, publisher, local_date, attempted_at, status)
@@ -2841,8 +2883,26 @@ class DatabaseClient:
     # Phase E2: MinerU PDF 全文解析
     # ==================================================================
 
+    def record_e2_deferral(self, doi, reason):
+        """Save a deferral without changing retry eligibility.
+
+        Parameters
+        ----------
+        doi : str
+            Paper identifier.
+        reason : str
+            Download reservation or cooldown code.
+        """
+        self.conn.execute(
+            """UPDATE papers SET mineru_defer_reason = ?
+               WHERE doi = ? AND mineru_parse_status = 'pending'
+               AND mineru_pdf_manual = 0""",
+            (reason, doi),
+        )
+        self.conn.commit()
+
     def get_e2_failures(self, search: str, page: int, page_size: int):
-        """Find current or retained E2 failures, newest first.
+        """Find deferred downloads and current or retained E2 failures, newest first.
 
         Parameters
         ----------
@@ -2858,7 +2918,7 @@ class DatabaseClient:
         tuple
             Matching rows, total count and the clamped page number.
         """
-        condition = E2_FAILURE_SQL
+        condition = E2_RECOVERY_SQL
         parameters = ()
         if search:
             condition += (
@@ -2875,6 +2935,7 @@ class DatabaseClient:
             f"""
             SELECT id, doi, title, journal, publisher, page_url, pdf_url,
                    mineru_parse_status, mineru_parse_error, mineru_parse_date,
+                   ({E2_DEFER_SQL}) AS defer_reason,
                    ({E2_SCREEN_ELIGIBLE_SQL}) AS eligible
             FROM papers WHERE {condition}
             ORDER BY mineru_parse_date DESC, id DESC
@@ -2905,13 +2966,14 @@ class DatabaseClient:
         """
         condition = "doi = ?"
         if recovery_only:
-            condition += f" AND {E2_FAILURE_SQL} AND ({E2_SCREEN_ELIGIBLE_SQL})"
+            condition += f" AND {E2_RECOVERY_SQL} AND ({E2_SCREEN_ELIGIBLE_SQL})"
         return self.conn.execute(
             f"""
             UPDATE papers
             SET mineru_parse_status = 'pending',
                 mineru_parse_error = NULL,
                 mineru_parse_date = NULL,
+                mineru_defer_reason = '',
                 mineru_pdf_manual = CASE WHEN ? THEN 1 ELSE mineru_pdf_manual END
             WHERE {condition}
             """,
@@ -2945,6 +3007,7 @@ class DatabaseClient:
             UPDATE papers
             SET mineru_fulltext = ?,
                 mineru_output_dir = ?,
+                mineru_defer_reason = '',
                 mineru_parse_status = ?,
                 mineru_parse_error = NULL,
                 mineru_parse_date = ?
@@ -2972,6 +3035,7 @@ class DatabaseClient:
             """
             UPDATE papers
             SET mineru_parse_error = ?,
+                mineru_defer_reason = '',
                 mineru_parse_status = ?,
                 mineru_parse_date = ?
             WHERE doi = ?

@@ -688,3 +688,17 @@ def test_browser_navigation_reads_only_builtin_firefox_pdf_viewer(
             "response_body_error_message"
         ]
     assert listeners == {}
+
+
+def test_browser_only_pdf_uses_one_navigation(tmp_path):
+    """The opt-in transport skips HTTP clients and validates the PDF."""
+    scraper = _make_scraper(BasePublisherScraper, tmp_path)
+    scraper.page = _mock_page()
+    scraper.browser_only_pdf = True
+    scraper._http_get_with_cookies = MagicMock()
+    scraper._context_request_get = MagicMock()
+    scraper._browser_nav_download = MagicMock(return_value=PDF_BYTES)
+    assert scraper.download_pdf("https://example.test/paper.pdf") == PDF_BYTES
+    scraper._browser_nav_download.assert_called_once()
+    scraper._http_get_with_cookies.assert_not_called()
+    scraper._context_request_get.assert_not_called()

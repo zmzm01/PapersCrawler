@@ -65,7 +65,7 @@ from db.database import (
     EFFECTIVE_RELEVANCE_CATEGORY_SQL,
     LATEST_RELEVANCE_REVIEW_CTE,
 )
-from local_pdf import is_valid_pdf_file, pdf_directory_name, store_pdf_if_missing
+from local_pdf import is_valid_pdf_file, local_pdf_path, store_pdf_if_missing
 
 app = FastAPI(title="PapersCrawler")
 
@@ -442,16 +442,6 @@ def _external_paper_url(value):
     return ""
 
 
-def _local_e2_pdf(doi):
-    """Find the E2 PDF path for a stored DOI within the configured root."""
-    root = MINERU_OUTPUT_DIR.resolve()
-    directory = root / pdf_directory_name(doi)
-    path = directory / "paper.pdf"
-    if directory.parent != root or directory.is_symlink() or path.is_symlink():
-        raise ValueError("Unsafe local PDF path")
-    return path
-
-
 @app.get("/e2-failures", response_class=HTMLResponse)
 def e2_failures_page(request: Request, search: str = "", page: int = 1):
     """Render the Phase E2 failures and their manual recovery actions.
@@ -489,7 +479,7 @@ def e2_failures_page(request: Request, search: str = "", page: int = 1):
         paper["path_unavailable"] = False
         if paper["eligible"]:
             try:
-                paper["local_pdf"] = is_valid_pdf_file(_local_e2_pdf(row["doi"]))
+                paper["local_pdf"] = is_valid_pdf_file(local_pdf_path(MINERU_OUTPUT_DIR, row["doi"]))
             except ValueError:
                 paper["path_unavailable"] = True
         papers.append(paper)
@@ -513,7 +503,7 @@ def _queue_e2_pdf(paper_id, upload):
         if row is None:
             raise HTTPException(404, "missing")
         try:
-            path = _local_e2_pdf(row["doi"])
+            path = local_pdf_path(MINERU_OUTPUT_DIR, row["doi"])
         except ValueError as error:
             raise HTTPException(409, "unavailable") from error
         with db.conn:

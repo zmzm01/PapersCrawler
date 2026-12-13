@@ -20,6 +20,7 @@ import argparse
 import shutil
 import sys
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 
 # 项目根目录（脚本在 tools/ 下，上溯一级）
 PROJECT_ROOT = Path(__file__).parent.parent
@@ -28,7 +29,7 @@ sys.path.insert(0, str(PROJECT_ROOT))
 
 from config import DB_PATH, MINERU_OUTPUT_DIR
 from db.database import DatabaseClient
-from local_pdf import pdf_directory_name as compute_safe_doi
+from local_pdf import local_pdf_path
 
 
 def validate_pdf(file_path: Path) -> None:
@@ -60,76 +61,60 @@ def validate_pdf(file_path: Path) -> None:
         sys.exit(2)
 
 
-def copy_pdf(source: Path, dest_dir: Path) -> Path:
-    """将 PDF 文件复制到目标目录。
-
-    创建目标目录（如不存在），使用 ``shutil.copy2`` 保留文件元数据。
-
-    Parameters
-    ----------
-    source : Path
-        源 PDF 文件路径。
-    dest_dir : Path
-        目标目录路径。
-
-    Returns
-    -------
-    Path
-        目标 PDF 文件的完整路径。
-    """
-    dest_dir.mkdir(parents=True, exist_ok=True)
-    dest_path = dest_dir / "paper.pdf"
-    shutil.copy2(str(source), str(dest_path))
-    return dest_path
-
-
-def reset_mineru_status(doi: str) -> int:
-    """重置数据库中指定 DOI 的 MinerU 解析状态为 pending。
-
-    连接数据库，检查 DOI 是否存在。如果存在，将 ``mineru_parse_status``
-    设为 ``'pending'``，清空 ``mineru_parse_error`` 和 ``mineru_parse_date``。
-    不修改 ``mineru_output_dir``、``mineru_fulltext``、``pdf_url`` 等字段。
+def import_pdf(doi: str, source: Path) -> tuple[Path, int]:
+    """校验论文和 PDF，原子替换文件后提交待解析状态。
 
     Parameters
     ----------
     doi : str
-        论文 DOI。
+        论文 DOI，查询时忽略大小写，文件路径使用数据库内的 DOI。
+    source : Path
+        待导入的本地 PDF。
 
     Returns
     -------
-    int
-        UPDATE 影响的行数。
+    tuple of Path and int
+        目标 PDF 路径及更新的数据库行数。
 
     Raises
     ------
     SystemExit
-        DOI 在数据库中不存在时 exit code 3。
+        源文件无法校验，或 DOI 尚未入库。后者返回退出码 3。
     """
+    validate_pdf(source)
     with DatabaseClient(DB_PATH) as db:
         db.init_db_papers()
-        if not db.paper_doi_exists(doi):
-            print(
-                f"警告: DOI '{doi}' 在数据库中不存在。\n"
-                f" PDF 已落盘但无法更新数据库状态。\n"
-                f" 请先运行 Phase A-E 让论文入库后再执行此脚本。",
-                file=sys.stderr,
-            )
-            sys.exit(3)
+        with db.conn:
+            paper = db.conn.execute(
+                """SELECT doi FROM papers WHERE LOWER(doi) = LOWER(?)
+                   ORDER BY doi = ? DESC, id LIMIT 1""",
+                (doi, doi),
+            ).fetchone()
+            rowcount = db.reset_mineru_parse(
+                paper["doi"], imported_pdf=True,
+            ) if paper else 0
+            if not rowcount:
+                print(
+                    f"错误: DOI '{doi}' 尚未入库，请先运行 Phase A-E。",
+                    file=sys.stderr,
+                )
+                sys.exit(3)
 
-        rowcount = db.reset_mineru_parse(doi, imported_pdf=True)
-        db.conn.commit()
-        return rowcount
+            destination = local_pdf_path(MINERU_OUTPUT_DIR, paper["doi"])
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            with NamedTemporaryFile(dir=destination.parent, delete=False) as staged:
+                staged_path = Path(staged.name)
+                try:
+                    staged.close()
+                    shutil.copy2(source, staged_path)
+                    staged_path.replace(destination)
+                finally:
+                    staged_path.unlink(missing_ok=True)
+    return destination, rowcount
 
 
 def main():
-    """命令行入口函数。
-
-    解析 ``--doi`` 和 ``--pdf`` 参数，按以下顺序执行：
-    1. 校验 PDF 文件是否存在且合法
-    2. 计算 safe_doi
-    3. 创建目标目录并复制 PDF
-    4. 连接数据库，重置 MinerU 解析状态
-    """
+    """读取命令行参数并导入 PDF。"""
     parser = argparse.ArgumentParser(
         description="手动导入本地 PDF 到 MinerU 解析队列",
     )
@@ -149,23 +134,9 @@ def main():
     pdf_path = Path(args.pdf)
 
     try:
-        # 步骤 1-2: 校验 PDF 文件
-        validate_pdf(pdf_path)
-
-        # 步骤 3: 计算 safe_doi
-        safe_doi = compute_safe_doi(doi)
-
-        # 步骤 4-5: 创建目录并复制 PDF
-        dest_dir = MINERU_OUTPUT_DIR / safe_doi
-        dest_path = copy_pdf(pdf_path, dest_dir)
-        print(f"PDF 已落盘: {dest_path}")
-
-        # 步骤 7-9: 连接数据库并重置 MinerU 状态
-        rowcount = reset_mineru_status(doi)
+        destination, rowcount = import_pdf(doi, pdf_path)
+        print(f"PDF 已落盘: {destination}")
         print(f"数据库状态已更新: DOI={doi}, 影响行数={rowcount}")
-
-    except SystemExit:
-        raise
     except Exception as e:
         print(f"错误: {e}", file=sys.stderr)
         sys.exit(1)

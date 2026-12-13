@@ -340,6 +340,8 @@ CFG.PUBLISHER_PAGE_DELAY_MAX = 5
 # Standalone diagnostics retain their own page timeout.
 CFG.PUBLISHER_PAPER_BUDGET_SECONDS = 180
 CFG.PHASE_C_ATTEMPT_BUDGET_SECONDS = 60
+CFG.PDF_BROWSER_ONLY_PUBLISHERS = ()
+CFG.DAILY_COOLDOWN_WAIT_SECONDS = 0
 CFG.PHASE_E2_PAGE_ATTEMPT_BUDGET_SECONDS = 90
 CFG.PHASE_E2_DOWNLOAD_ATTEMPT_BUDGET_SECONDS = 120
 CFG.PUBLISHER_PREWARM_BUDGET_SECONDS = 30
@@ -638,6 +640,13 @@ def _apply_settings(settings):
     ).strip()
     CFG.NON_RESEARCH_KEYWORDS = pp.get("non_research_keywords", CFG.NON_RESEARCH_KEYWORDS)
     download = settings.get("fulltext_download", {})
+    browser_only = download.get("browser_only_publishers", [])
+    CFG.PDF_BROWSER_ONLY_PUBLISHERS = (
+        tuple(browser_only) if isinstance(browser_only, list) else ()
+    )
+    CFG.DAILY_COOLDOWN_WAIT_SECONDS = max(
+        0, min(3600, int(download.get("daily_cooldown_wait_seconds", 0))),
+    )
     CFG.FULLTEXT_DOWNLOAD_DAILY_MAX = download.get("daily_max", CFG.FULLTEXT_DOWNLOAD_DAILY_MAX)
     CFG.FULLTEXT_DOWNLOAD_PUBLISHER_MAX = download.get("publisher_daily_max", CFG.FULLTEXT_DOWNLOAD_PUBLISHER_MAX)
     CFG.FULLTEXT_DOWNLOAD_DELAY_MIN = download.get("delay_min_seconds", CFG.FULLTEXT_DOWNLOAD_DELAY_MIN)

@@ -123,12 +123,15 @@ def test_e2_prefers_existing_publisher_pdf_to_author_manuscript(monkeypatch):
     manuscript = "https://repository.example/manuscript.pdf"
     paper = {
         "doi": "10.1000/ordering", "publisher": "aps", "pdf_url": formal,
-        "_pdf_candidates": [
+    }
+    monkeypatch.setattr(
+        phase_e2, "resolve_candidates",
+        lambda *_: [
             {"url": manuscript, "source": "openalex", "version": "acceptedVersion",
              "verified_oa": True},
             {"url": formal, "source": "publisher"},
         ],
-    }
+    )
     download = Mock(return_value=(b"%PDF-1.7 formal", {}))
     monkeypatch.setattr(phase_e2, "_publisher_download", download)
     open_download = Mock(side_effect=AssertionError("Author copy must not be downloaded"))
@@ -136,6 +139,21 @@ def test_e2_prefers_existing_publisher_pdf_to_author_manuscript(monkeypatch):
     assert phase_e2._fetch_pdf(SimpleNamespace(), None, "aps", paper, (), False, lambda: None)[0]
     assert download.call_args.args[5] == [{"url": formal, "source": "publisher"}]
     open_download.assert_not_called()
+
+
+def test_e2_defers_candidate_resolution_when_quota_is_full(tmp_path, monkeypatch):
+    """Exhausted quota does not trigger metadata or publisher requests."""
+    resolve = Mock(side_effect=AssertionError("Candidate resolution must be deferred"))
+    monkeypatch.setattr(phase_e2, "resolve_candidates", resolve)
+    monkeypatch.setattr(phase_e2.CFG, "FULLTEXT_DOWNLOAD_DAILY_MAX", 1)
+    with DatabaseClient(tmp_path / "papers.db") as database:
+        database.init_db_papers()
+        assert database.reserve_fulltext_download("10/test/used", "aps").status == "reserved"
+        paper = {"doi": "10/test/deferred", "publisher": "aps"}
+        result = phase_e2._fetch_pdf(database, None, "aps", paper, (), True, lambda: None)
+        assert result == (None, {"deferred": True})
+        assert database.conn.execute("SELECT COUNT(*) FROM fulltext_download_events").fetchone()[0] == 1
+    resolve.assert_not_called()
 
 
 @pytest.mark.parametrize("payload", [b"%PDF-1.7\ntext", b"<html>Not a PDF</html>"])
@@ -154,3 +172,86 @@ def test_open_pdf_checks_pdf_signature(monkeypatch, payload):
         with pytest.raises(ValueError, match="Invalid PDF signature"):
             open_pdf.fetch_open_pdf("https://example.test/x", float("inf"), bool, {})
     session.get.assert_called_once()
+
+
+def test_daily_wait_ignores_distant_cooldowns_and_manual_papers(tmp_path, monkeypatch):
+    """Sleep only to the latest eligible release within the daily window."""
+    from tools import run_pipeline
+
+    clock = Mock()
+    clock.time.return_value = 1000
+    monkeypatch.setattr(run_pipeline, "time", clock)
+    with DatabaseClient(tmp_path / "papers.db") as database:
+        database.init_db_papers()
+        for publisher, seconds, manual in (
+            ("aps", 120, 0), ("aip", 300, 0), ("science", 900, 1), ("optica", 901, 0),
+        ):
+            database.conn.execute(
+                """INSERT INTO papers (doi, publisher, relevance_screen_status,
+                   relevance_screen_category, mineru_pdf_manual)
+                   VALUES (?, ?, 'success', 'B', ?)""",
+                ("10/" + publisher, publisher, manual),
+            )
+            database.defer_publisher_until(publisher, 1000 + seconds)
+        run_pipeline._wait_for_downloads(database, 900, True)
+        clock.sleep.assert_called_once_with(300)
+        clock.sleep.reset_mock()
+        run_pipeline._wait_for_downloads(database, 60, True)
+        clock.sleep.assert_not_called()
+
+
+def test_cooldown_refreshes_known_oa_for_independent_repository(monkeypatch):
+    """A blocked publisher location must not hide a new repository copy."""
+    known = {"url": "https://journals.aps.org/a.pdf", "verified_oa": True,
+             "version": "publishedVersion"}
+    new = dict(known, url="https://repository.example/a.pdf", version="acceptedVersion")
+    monkeypatch.setattr(phase_e2, "resolve_candidates", lambda *_: [known])
+    monkeypatch.setattr(phase_e2, "publisher_paused", lambda _, name: name == "aps")
+    monkeypatch.setattr(phase_e2, "_openalex_pdf_candidates", lambda *_: [known, new])
+    monkeypatch.setattr(phase_e2, "_claim_download", lambda *_: True)
+    download = Mock(return_value=b"%PDF-1.7")
+    monkeypatch.setattr(phase_e2, "fetch_open_pdf", download)
+    paper = {"doi": "10/test", "publisher": "aps", "pdf_url": known["url"]}
+    result = phase_e2._fetch_pdf(
+        SimpleNamespace(), None, "aps", paper, (), False, lambda: None, Mock(),
+    )
+    assert result[0] == b"%PDF-1.7"
+    assert download.call_count == 1
+    assert download.call_args.args[0] == new["url"]
+
+
+def test_navigation_identifies_proxy_failure(tmp_path):
+    """An explicit proxy error is distinct from an ordinary slow document."""
+    from pipeline.phase_c import _page_failure_kind
+    from sources.publisher import ArticleNavigationError
+
+    scraper = BasePublisherScraper(tmp_path)
+    scraper.page = Mock(url="https://example.test/article")
+    scraper.page.goto.side_effect = RuntimeError("net::ERR_PROXY_CONNECTION_FAILED")
+    with pytest.raises(ArticleNavigationError) as caught:
+        fetch_article(scraper, scraper.page.url, "10/test", float("inf"), 30)
+    assert _page_failure_kind(caught.value) == "proxy_connection"
+    scraper.page.goto.assert_called_once()
+
+
+def test_http_429_persists_deferral_reason(tmp_path, monkeypatch):
+    """The first rate-limited DOI retains its reason after cooldown expires."""
+    monkeypatch.setattr(phase_e2, "MINERU_OUTPUT_DIR", tmp_path)
+    monkeypatch.setattr(
+        phase_e2, "_fetch_pdf", Mock(side_effect=phase_e2.SourceRateLimited("60")),
+    )
+    counts = {"deferred": 0}
+    with DatabaseClient(tmp_path / "papers.db") as database:
+        database.init_db_papers()
+        database.conn.execute(
+            """INSERT INTO papers (doi, publisher, relevance_screen_status,
+               relevance_screen_category) VALUES ('10/test', 'aps', 'success', 'A')"""
+        )
+        phase_e2._process_group(
+            database, None, "aps", [{"doi": "10/test"}],
+            SimpleNamespace(route=None), (), False, counts,
+        )
+        database.conn.execute("DELETE FROM publisher_rate_limits")
+        rows, total, _ = database.get_e2_failures("", 1, 10)
+        assert total == counts["deferred"] == 1
+        assert rows[0]["defer_reason"] == "rate_limited"

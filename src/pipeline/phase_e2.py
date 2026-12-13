@@ -11,6 +11,7 @@ from io import BytesIO
 from urllib.parse import urlsplit
 
 from common import format_error_for_record
+from pipeline.run_history import record_phase_issue
 from config import BROWSER_SESSION_DIR, CFG, MINERU_OUTPUT_DIR
 from db.database import FetchStatus
 from local_pdf import is_valid_pdf_file as _is_valid_pdf_file
@@ -61,6 +62,12 @@ def _reserve_pdf_download(db, paper):
     )
     if reservation.status == "reserved":
         return True
+    paper["_defer_reason"] = reservation.status
+    _log_pdf_deferral(doi, publisher, reservation)
+    return False
+
+
+def _log_pdf_deferral(doi, publisher, reservation):
     if reservation.status == "already_reserved":
         logger.info("Phase E2 PDF download deferred [%s]: DOI already reserved today", doi)
     else:
@@ -73,7 +80,6 @@ def _reserve_pdf_download(db, paper):
             "limit reached (%s/%s attempts reserved)",
             doi, scope, reservation.used, reservation.limit,
         )
-    return False
 
 
 class _DownloadBrowser:
@@ -81,6 +87,7 @@ class _DownloadBrowser:
 
     def __init__(self, publisher, scraper_class):
         self.directory = BROWSER_SESSION_DIR / "mineru_download" / publisher
+        self.publisher = publisher
         self.scraper_class = scraper_class
         self.scraper = None
         self.route = None
@@ -92,6 +99,7 @@ class _DownloadBrowser:
         directory = self.directory / f"{route.name}_{route.backend}"
         directory.mkdir(parents=True, exist_ok=True)
         scraper = self.scraper_class(directory)
+        scraper.browser_only_pdf = self.publisher in CFG.PDF_BROWSER_ONLY_PUBLISHERS
         scraper.browser_launch_options = launch_options(deadline)
         try:
             parameters = inspect.signature(scraper.start_browser).parameters
@@ -276,6 +284,19 @@ def _resolve_pdf(db, browser, publisher, paper, route):
     return {"url": parsed.pdf_url, "source": "publisher"}
 
 
+def _pdf_evidence(diagnostics):
+    """Keep transport and request stage without persisting candidate URLs."""
+    evidence = dict(diagnostics.get("response") or {})
+    transport = diagnostics.get("route")
+    if transport:
+        evidence["transport"] = transport
+    preflight = diagnostics.get("preflight") or {}
+    if "pdf_request_sent" in preflight:
+        evidence["pdf_request_sent"] = bool(preflight["pdf_request_sent"])
+        evidence["article_preflight"] = bool(preflight.get("article_url"))
+    return evidence or None
+
+
 def _download_candidates(db, browser, publisher, paper, route, candidates):
     """Try ordered PDF candidates inside one browser and route deadline."""
     started = time.monotonic()
@@ -315,7 +336,7 @@ def _download_candidates(db, browser, publisher, paper, route, candidates):
                 _record_attempt(
                     db, publisher, doi, route, operation, started,
                     request_count=scraper.source_request_count,
-                    response=getattr(scraper, "last_download_diagnostics", {}).get("response"),
+                    response=_pdf_evidence(scraper.last_download_diagnostics),
                 )
                 return pdf, attempt_diagnostics
             finally:
@@ -334,7 +355,7 @@ def _download_candidates(db, browser, publisher, paper, route, candidates):
         _record_attempt(
             db, publisher, doi, route, operation, started, error,
             request_count=getattr(scraper, "source_request_count", 0),
-            response=getattr(error, "pdf_attempt_diagnostics", {}).get("response"),
+            response=_pdf_evidence(getattr(error, "pdf_attempt_diagnostics", {})),
         )
         raise
 
@@ -512,7 +533,17 @@ def _publisher_download(
 
 def _fetch_pdf(db, browser, publisher, paper, routes, has_parse, pace, openalex=None):
     """Try verified open files and publisher PDFs before a lazy article lookup."""
-    candidates = paper["_pdf_candidates"]
+    check_capacity = getattr(type(db), "check_fulltext_download", None)
+    if check_capacity is not None:
+        availability = check_capacity(
+            db, paper["doi"], publisher, CFG.FULLTEXT_DOWNLOAD_DAILY_MAX,
+            CFG.FULLTEXT_DOWNLOAD_PUBLISHER_MAX,
+        )
+        if availability.status != "available":
+            paper["_defer_reason"] = availability.status
+            _log_pdf_deferral(paper["doi"], publisher, availability)
+            return None, {"deferred": True}
+    candidates = resolve_candidates(db, paper)
     known_oa = [item for item in candidates if eligible_oa_pdf(item)]
     known_published = [item for item in known_oa if item["version"] == "publishedVersion"]
     attempted_urls = set()
@@ -551,6 +582,22 @@ def _fetch_pdf(db, browser, publisher, paper, routes, has_parse, pace, openalex=
         return result
     open_failure = result[1] or open_failure
 
+    # An existing publisher-hosted OA link may itself be cooling down.
+    # Check for independent repositories even when some OA URLs are known.
+    if known_oa and publisher_paused(db, publisher) and openalex is not None:
+        known_urls = {item["url"] for item in known_oa}
+        refreshed = [
+            item for item in _openalex_pdf_candidates(db, paper, openalex)
+            if item["url"] not in known_urls
+        ]
+        if refreshed:
+            result = _download_open_candidates(
+                db, publisher, paper, refreshed, attempted_urls, pace,
+            )
+            if result[0] is not None or result[1].get("deferred"):
+                return result
+            open_failure = result[1] or open_failure
+
     previous_status = getattr(last_error, "pdf_attempt_diagnostics", {}).get("http_status")
     needs_publisher_pdf = not paper.get("pdf_url") or previous_status in (404, 410)
     if (has_parse and paper.get("page_url") and needs_publisher_pdf
@@ -583,6 +630,17 @@ def _record_download_result(db, status):
         recorder(db, "pdf_download", status)
 
 
+def _record_deferral(db, doi, reason, counts):
+    if hasattr(db, "record_e2_deferral"):
+        db.record_e2_deferral(doi, reason)
+    recorder = getattr(type(db), "record_run_counter", None)
+    if recorder is not None:
+        recorder(db, "pdf_deferrals", reason)
+    logger.info("E2 deferred [%s]: %s", doi, reason)
+    counts["deferred"] += 1
+    _record_download_result(db, "deferred")
+
+
 def phase_e2_mineru(db):
     """Download PDF and parse full text via MinerU API.
 
@@ -604,7 +662,6 @@ def phase_e2_mineru(db):
     for paper in papers:
         paper = dict(paper)
         publisher = paper["publisher"] or "__unknown__"
-        paper["_pdf_candidates"] = resolve_candidates(db, paper)
         groups.setdefault(publisher, []).append(paper)
     parser = MinerUParser(CFG.MINERU_TOKEN)
     counts = dict(success=0, failed=0, skipped=0, deferred=0)
@@ -671,8 +728,10 @@ def _process_group(db, parser, publisher, group, browser, routes, has_parse, cou
                     db, browser, publisher, paper, routes, has_parse, pace, openalex,
                 )
                 if pdf is None:
-                    counts["deferred"] += 1
-                    _record_download_result(db, "deferred")
+                    reason = paper.get("_defer_reason") or diagnostics.get(
+                        "failure_kind", "publisher_cooldown",
+                    )
+                    _record_deferral(db, doi, reason, counts)
                     if paper.get("_quota_reserved"):
                         db.finish_fulltext_download(
                             doi, "skipped", "Source cooldown", details=diagnostics,
@@ -700,8 +759,7 @@ def _process_group(db, parser, publisher, group, browser, routes, has_parse, cou
         except SourceRateLimited as error:
             pause_publisher(db, publisher, error.seconds)
             logger.warning("Phase E2 %s paused for %.0fs after HTTP 429", publisher, error.seconds)
-            counts["deferred"] += 1
-            _record_download_result(db, "deferred")
+            _record_deferral(db, doi, "rate_limited", counts)
             if paper.get("_quota_reserved"):
                 db.finish_fulltext_download(
                     doi, "skipped", "Publisher HTTP 429",
@@ -714,6 +772,7 @@ def _process_group(db, parser, publisher, group, browser, routes, has_parse, cou
             if status == "skipped":
                 logger.info("Phase E2 skipped [%s]: %s", doi, error)
             else:
+                record_phase_issue(db, "E2", operation, error)
                 logger.warning("%s failed [%s]: %s", operation, doi, error)
             db.update_mineru_error(doi, message, status, timestamp)
             counts[status] += 1

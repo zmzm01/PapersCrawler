@@ -131,6 +131,10 @@ llm:
           timeout: 120
 
 fulltext_download:
+  # 例如 [aip] 仅用浏览器导航请求出版社 PDF。
+  browser_only_publishers: []
+  # 日跑开始前等待出版社冷却到期的上限，0 关闭。
+  daily_cooldown_wait_seconds: 900
   daily_max: 3
   publisher_daily_max: 2
   delay_min_seconds: 30
