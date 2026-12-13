@@ -58,6 +58,7 @@ from parsel import Selector
 from browser_backend import launch_browser_backend
 
 from common import Paper, clean_extracted_text
+from article_evidence import _aps_data, _aps_doi, _page_dois, _science_article, _section_labels
 from config import RAW_PAGE_DIR, CFG
 from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 from sources.response_evidence import response_evidence
@@ -76,7 +77,9 @@ def _diagnostic_url(url):
 
 
 def _has_aps_accepted_badge(selector):
-    badges = selector.css("ul.flex.justify-start li.article-feature-tag")
+    if _aps_data(selector).get("pageType") == "accepted_paper":
+        return True
+    badges = selector.css("li.article-feature-tag")
     return any(
         " ".join(badge.xpath("string(.)").get(default="").split()).casefold()
         == "accepted paper"
@@ -584,6 +587,9 @@ class BasePublisherScraper:
         selector = Selector(text=html or "")
         if not title and html:
             title = selector.css("title").xpath("string()").get() or ""
+        if ("_cf_chl_opt" not in html.lower() and "cf-browser-verification" not in html.lower()
+                and _science_article(selector, title)):
+            return False
         # Real articles can mention challenges or embed CAPTCHA widgets for
         # login forms. Citation metadata distinguishes them from block pages.
         if (
@@ -1854,6 +1860,10 @@ class APSScraper(BasePublisherScraper):
     # 需从文章页提取同域 journals.aps.org 直链（见基类 extract_on_page_pdf_link）。
     extract_on_page_pdf_link: bool = True
 
+    def article_citation_doi(self):
+        """Return the citation DOI or the APS embedded manuscript identifier."""
+        return super().article_citation_doi() or _aps_doi(Selector(text=self.html or ""))
+
     def _has_accepted_paper_badge(self):
         return bool(self.html) and _has_aps_accepted_badge(Selector(text=self.html))
 
@@ -2091,6 +2101,11 @@ class ScienceScraper(BasePublisherScraper):
         - PDF 下载链接通过 href 包含 "download=true" 的 a 标签定位。
     """
 
+    def article_citation_doi(self):
+        """Return a unique Science DOI from article metadata or the canonical URL."""
+        observed = _page_dois(Selector(text=self.html or ""))
+        return next(iter(observed)) if len(observed) == 1 else ""
+
     def parse_page(self):
         """解析 Science 论文页面。
 
@@ -2118,6 +2133,14 @@ class ScienceScraper(BasePublisherScraper):
         """
         sel = Selector(text=self.html)
 
+        observed = _page_dois(sel)
+        if len(observed) > 1:
+            raise PageParseError("Conflicting Science article DOIs")
+        # Some Science sections also carry a generic journal-article label.
+        from pipeline.article_types import _section
+        section = _section("science", _section_labels(sel))
+        if section:
+            raise NonResearchPageError("Science section: " + section)
         # ─── 页面类型过滤 ───
         # 已知问题（见 docs/tasks.md「已知问题」）：三级启发式过滤
         # （altmetric_type / dc.Type / og:type）无白名单，可能误杀个别
@@ -2160,9 +2183,7 @@ class ScienceScraper(BasePublisherScraper):
         journal = self._extract_meta(sel, "citation_journal_title")
         authors = self._extract_meta_all(sel, "dc.Creator")  # Science 用 dc.Creator 存作者
         date = self._extract_meta(sel, "dc.Date")
-        doi = self._extract_attr(
-            sel, 'meta[name="dc.Identifier"][scheme="doi"]::attr(content)'
-        )
+        doi = next(iter(observed), "")
 
         # ─── 获取 PDF 下载链接 ───
         # PDF 链接格式如 "/doi/pdf/10.1126/science.adx9954?download=true"
@@ -2181,12 +2202,18 @@ class ScienceScraper(BasePublisherScraper):
         abstract = self._clean_abstract_text(
             " ".join(
                 sel.xpath(
-                    '//section[@id="abstract"]//div[@role="paragraph"]//text()'
+                    '//*[@id="abstract" or @role="doc-abstract"]'
+                    '//*[self::p or @role="paragraph"]//text()'
                 ).getall()
             )
         )
 
-        # Science 的正文 HTML 结构相对规整，可直接提取全文内容。
+        if not abstract:
+            abstract = self._clean_abstract_text(
+                self._extract_meta(sel, "citation_abstract")
+                or self._extract_meta(sel, "dc.Description")
+                or self._extract_meta(sel, "dc.description") or ""
+            )
 
         return Paper(
             doi=doi,

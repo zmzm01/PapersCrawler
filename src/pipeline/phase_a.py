@@ -12,6 +12,7 @@ from pipeline.run_history import record_phase_issue
 from config import CFG, LAST_RUN_PATH, RAW_RSS_DIR
 from pipeline.base import load_journal_overrides, journal_effective
 from sources.rss import RSSProcessor
+from pipeline.article_types import _screen_rss
 from sources.crossref import CrossrefClient
 
 logger = logging.getLogger(__name__)
@@ -150,6 +151,7 @@ def phase_a_rss(db, publishers, use_overrides=False):
                     logger.debug(f"Skipping paper without DOI: {paper.title}")
                     continue
                 if db.paper_doi_exists(paperDOI):
+                    _screen_rss(db, paper, publisher)
                     logger.debug(f"DOI already exists: {paperDOI}")
                     continue
                 if db.is_doi_skipped(paperDOI):
@@ -162,6 +164,7 @@ def phase_a_rss(db, publishers, use_overrides=False):
                     paperDOI, paper.title, paper.url,
                     journal_name, publisher, paper.date, created_date=timestamp,
                 )
+                _screen_rss(db, paper, publisher)
 
         except Exception as e:
             recorder = getattr(type(db), "record_run_counter", None)

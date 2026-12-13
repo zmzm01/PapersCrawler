@@ -175,7 +175,12 @@ class PoolBrowser:
                 if (parsed.doi or '').strip().lower() == doi.strip().lower():
                     if parsed.abstract and self.http_status == 200:
                         return parsed
-            except (AcceptedPaperError, NonResearchPageError, PoolPageFailure):
+            except NonResearchPageError:
+                citation = getattr(type(scraper), "article_citation_doi", None)
+                observed = (citation(scraper) or "").strip().lower() if citation else ""
+                if not observed or observed == doi.strip().lower():
+                    raise
+            except PoolPageFailure:
                 raise
             except Exception:
                 pass
@@ -294,6 +299,7 @@ def run_pool_publisher(db, publisher, papers, settings):
         Pool configuration.
     """
     from pipeline.phase_c import _record_publisher_failure
+    from pipeline.article_types import _title_reason
 
     with ProxyPool(settings) as pool:
         browser = PoolBrowser(pool, publisher, db)
@@ -302,20 +308,17 @@ def run_pool_publisher(db, publisher, papers, settings):
             for paper in papers:
                 doi, url = paper['doi'], paper['page_url']
                 timestamp = str(datetime.now())
-                title = (paper['title'] or '').lower()
-                if CFG.PREFETCH_NON_RESEARCH and any(
-                        title.startswith(word) for word in CFG.NON_RESEARCH_KEYWORDS):
-                    db.insert_skipped_doi(doi, 'NonResearchPreFetch', timestamp)
-                    db.delete_paper(doi)
+                keep = dict(paper).get("article_filter") == "keep"
+                reason = _title_reason(publisher, paper["title"])
+                if CFG.PREFETCH_NON_RESEARCH and not keep and reason:
+                    db.exclude_article(doi, reason)
                     continue
                 if not url:
                     _record_publisher_failure(db, doi, 'MissingPageURL', timestamp)
                     continue
                 try:
                     page = browser.fetch(url, doi)
-                    if CFG.POSTFETCH_NON_RESEARCH and any(
-                            (page.title or '').lower().startswith(word)
-                            for word in CFG.NON_RESEARCH_KEYWORDS):
+                    if CFG.POSTFETCH_NON_RESEARCH and not keep and _title_reason(publisher, page.title):
                         raise NonResearchPageError('Non-research page')
                     db.update_publisher_page(
                         doi, page.abstract or '',
@@ -326,11 +329,17 @@ def run_pool_publisher(db, publisher, papers, settings):
                     failures = 0
                     logger.info('Publisher page OK via node pool: %s', doi)
                 except AcceptedPaperError:
-                    db.delete_paper(doi)
+                    db.defer_accepted(doi, getattr(browser.scraper, "html", "") or "")
                     failures = 0
-                except NonResearchPageError:
-                    db.insert_skipped_doi(doi, 'NonResearchPageError', timestamp)
-                    db.delete_paper(doi)
+                except NonResearchPageError as error:
+                    if keep:
+                        _record_publisher_failure(
+                            db, doi, "人工保留的条目无法由当前栏目解析器处理",
+                            timestamp, failure_kind="parse_error",
+                        )
+                    else:
+                        reason = str(error) if str(error).startswith("Science section: ") else "非研究栏目"
+                        db.exclude_article(doi, "出版社页面 · " + reason)
                     failures = 0
                 except PoolPageFailure as error:
                     blocked = error.kind == 'challenge'

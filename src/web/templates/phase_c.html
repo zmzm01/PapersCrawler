@@ -1,0 +1,138 @@
+{% extends "base.html" %}
+{% block title %}Phase C 人工处理{% endblock %}
+{% block content %}
+<div class="pc-center">
+<header class="pc-heading">
+  <div><span class="pc-kicker">PHASE C　/　出版商页面</span>
+    <h2>人工处理中心</h2>
+    <p>先核对文章类型，再补录研究论文。冷却期间仍可离线补录。</p>
+  </div>
+  <div class="pc-buttons">
+    <a class="btn btn-secondary" href="/source-errors?phase=C">抓取记录 ↗</a>
+    <a class="btn btn-primary" href="/phase-c/reviews">判定记录</a>
+  </div>
+</header>
+<div class="pc-panel">
+<nav class="pc-tabs" aria-label="处理队列">
+{% for key,label,count,link in tabs %}
+  <a href="{{ link }}"{% if key == state %} aria-current="page"{% endif %}>{{ label }}<b>{{ count }}</b></a>
+{% endfor %}
+</nav>
+<form class="pc-search" method="get" action="/phase-c">
+  <input type="hidden" name="state" value="{{ state }}">
+  <input type="search" name="search" value="{{ search }}" maxlength="300" aria-label="标题或 DOI" placeholder="搜索论文标题或 DOI">
+  <select name="publisher" aria-label="出版社">
+    <option value="">全部出版社</option>
+    {% for key in publishers %}<option value="{{ key }}" {% if key == publisher %}selected{% endif %}>{{ key|upper }}</option>{% endfor %}
+  </select>
+  <button class="btn btn-primary">筛选</button>
+  {% if search or publisher %}<a href="/phase-c?state={{ state }}">重置</a>{% endif %}
+  <small>待处理共 {{ total }} 篇 · 当前筛选 {{ matched }} 篇</small>
+</form>
+{% if state == 'accepted' %}
+<p class="pc-note">已录用，尚未确认正式发表。到期后由下一次 Phase C 重新检查，若已正式发表也可手动恢复。</p>
+{% elif state == 'excluded' %}
+<p class="pc-note">已暂停自动处理，保留原始记录。恢复后按原进度继续，不再按类型自动排除。</p>
+{% elif state == 'review' %}
+<p class="pc-note">缺少明确的栏目证据。核对出版社页面后选择「保留研究」或「非研究」。</p>
+{% endif %}
+<section class="pc-list" aria-label="人工处理队列">
+{% for paper in papers %}
+<article class="pc-entry" data-id="{{ paper.id }}" data-suggestion="{{ paper.suggestion or '' }}" data-version="{{ paper.version }}">
+  <div class="pc-row">
+    <div class="pc-info">
+      <div class="pc-meta">
+        <span class="pc-source" data-source="{{ paper.publisher }}">{{ paper.publisher|upper }}</span>
+        {% if paper.journal|lower != paper.publisher %}<span>{{ paper.journal or '' }}</span>{% endif %}
+        {% if paper.uncertain %}<span class="pc-pending" title="{{ paper.article_type or '缺少明确栏目' }}">{{ paper.suggestion or '待判定' }}{% if paper.suggestion %} · 待确认{% endif %}</span>
+        {% elif paper.article_filter == 'keep' %}<span class="pc-keep">人工保留</span>
+        {% elif paper.article_type and not paper.archived %}<span class="pc-keep">{{ paper.article_type }}</span>{% endif %}
+      </div>
+      <h3>{{ paper.title or '无标题' }}</h3>
+      <div class="pc-links">
+        <a href="{{ paper.doi_url }}" target="_blank" rel="noopener noreferrer">{{ paper.doi }} ↗</a>
+        {% if paper.page_url %}<a href="{{ paper.page_url }}" target="_blank" rel="noopener noreferrer">出版社页面 ↗</a>{% endif %}
+        <a href="/source-errors?phase=C&amp;doi={{ paper.doi|urlencode }}" target="_blank" rel="noopener">抓取记录</a>
+      </div>
+    </div>
+    <div class="pc-state">
+      {% if paper.accepted %}
+      <small>Accepted Paper</small><strong>待正式发表</strong><small>{{ paper.recheck }} 起复查</small>
+      {% elif paper.archived %}
+      <small>排除依据</small><strong>{{ paper.article_filter }}</strong>
+      {% else %}
+      <strong>{{ paper.reason }}</strong>
+      <span {% if paper.cooling %}data-until="{{ paper.until }}" title="冷却至 {{ paper.release }}"{% endif %}>
+        {% if paper.cooling %}冷却至 {{ paper.release }}{% elif paper.supported %}可重试{% else %}仅离线补录{% endif %}
+      </span>
+      <small>上次失败 {{ (paper.attempted or '时间未知')[:16]|replace('T',' ') }}</small>
+      {% endif %}
+    </div>
+    <div class="pc-buttons">
+      {% if paper.archived %}
+      <button class="btn btn-secondary" data-decision="restore">恢复处理</button>
+      <button class="pc-link" data-decision="sample">补充 HTML 样本</button>
+      {% else %}
+      <button class="btn btn-primary" data-action="edit" aria-expanded="false">人工补录</button>
+      <button class="btn btn-secondary" data-decision="sample">仅保存 HTML</button>
+      <button class="btn btn-secondary" data-action="retry" {% if not paper.supported %}hidden{% elif paper.cooling %}disabled{% endif %}>单篇重试</button>
+      <button class="pc-link" data-decision="accepted">待正式发表</button>
+      {% if not paper.article_filter %}<button class="pc-link" data-decision="keep">保留研究</button>{% endif %}
+      <button class="pc-link" data-decision="exclude">标为非研究</button>
+      {% endif %}
+    </div>
+  </div>
+  {% if not paper.archived %}
+  <div class="pc-editor" hidden>
+    {% if paper.sample_hash %}
+    <button type="button" class="btn btn-secondary" data-action="replay">重新解析最近留存的 HTML</button>
+    {% endif %}
+    <label>导入已保存的文章 HTML（UTF-8，最多 10 MiB）<input type="file" accept=".html,.htm,text/html"></label>
+    <p class="text-muted">选择文件后校验 DOI 并提取摘要和 PDF 链接。请核对预览后保存，也可直接填写。</p>
+    <label data-archive hidden><input type="checkbox" checked> 保存补录时一并留存该 HTML 作为本地样本。请确认文件不含敏感信息。</label>
+    <label>摘要<textarea rows="6" maxlength="50000" placeholder="粘贴原文摘要。留空保留已有摘要。"></textarea></label>
+    {% if paper.abstract %}<details><summary>已有摘要（留空保留）</summary><p>{{ paper.abstract }}</p></details>{% endif %}
+    <label>出版社 PDF 地址（可选）<input type="url" placeholder="https://…" maxlength="2048"></label>
+    <p class="text-muted">留空保留已有链接。缺少摘要时，仅保存 PDF 地址的论文会继续留在队列中。</p>
+    <button type="button" class="btn btn-primary" data-action="save">保存补录</button>
+  </div>
+  {% endif %}
+  <p class="pc-message" role="status" aria-live="polite"></p>
+</article>
+{% else %}
+<p class="alert alert-info">没有符合条件的待处理论文。</p>
+{% endfor %}
+</section></div>
+{% if pages > 1 %}
+<nav class="review-pagination">
+  {% if previous %}<a class="btn btn-secondary" href="{{ previous }}">上一页</a>{% endif %}
+  <span>{{ page }} / {{ pages }}</span>
+  {% if next %}<a class="btn btn-secondary" href="{{ next }}">下一页</a>{% endif %}
+</nav>
+{% endif %}
+</div>
+<dialog id="pc-decision" class="pc-dialog">
+  <form>
+    <h3></h3>
+    <p class="pc-target"></p>
+    <label>判定原因
+      <select name="reason" required></select>
+    </label>
+    <label>依据与备注
+      <textarea name="note" maxlength="2000" rows="3" placeholder="例如：页面标题上方标有 Careers / Working Life"></textarea>
+    </label>
+    <label>留存文章页面（可选，UTF-8 HTML，最多 10 MiB）
+      <input type="file" name="sample" accept=".html,.htm,text/html">
+    </label>
+    <small>建议附上完整文章页，以便复核栏目。原文件会压缩存入本地数据库，请勿上传含个人信息或登录凭据的页面。</small>
+    <label class="pc-checkbox"><input type="checkbox" name="verified"> 已核对文件对应本篇论文（页面没有 DOI 时需勾选）</label>
+    <p role="alert" class="pc-message error"></p>
+    <div class="pc-buttons">
+      <button class="btn btn-secondary" type="button">取消</button>
+      <button class="btn btn-primary" type="submit">确认并记录</button>
+    </div>
+  </form>
+</dialog>
+<script id="pc-reasons" type="application/json">{{ reasons|tojson }}</script>
+<script src="/static/js/phase-c.js" defer></script>
+{% endblock %}

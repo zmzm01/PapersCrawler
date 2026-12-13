@@ -470,11 +470,11 @@ def test_phase_c_processes_success_skips_and_retries(monkeypatch):
         def update_publisher_page(self, *args):
             self.actions.append(("success", args))
 
-        def insert_skipped_doi(self, *args):
+        def exclude_article(self, *args):
             self.actions.append(("skip", args))
 
-        def delete_paper(self, *args):
-            self.actions.append(("delete", args))
+        def defer_accepted(self, *args):
+            self.actions.append(("accepted", args))
 
     monkeypatch.setattr(
         phase_c, "create_scraper", lambda *args, **kwargs: FakeScraper()
@@ -494,7 +494,7 @@ def test_phase_c_processes_success_skips_and_retries(monkeypatch):
     database = FakeDB()
     phase_c.phase_c_publisher(database, [{"publisher": "fake", "enabled": True}])
     kinds = {action[0] for action in database.actions}
-    assert {"skip", "delete", "success", "error"} <= kinds
+    assert {"skip", "accepted", "success", "error"} <= kinds
 
 
 def test_phase_c_fallback_proxy_recovers(monkeypatch):

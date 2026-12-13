@@ -9,7 +9,11 @@ import re
 import time
 from datetime import datetime, timedelta
 
+from parsel import Selector
+
+from article_evidence import _science_article
 from config import CFG
+from pipeline.article_types import _classify, _title_reason
 from common import format_error_for_record
 from db.database import FetchStatus
 from pipeline.base import (
@@ -100,6 +104,10 @@ def _has_bot_markers(html, page_title=""):
     """
     html_lower = html.lower()
     title_lower = page_title.lower()
+    if (("meta-panel__type" in html or "news-article__hero__top-meta" in html)
+            and "_cf_chl_opt" not in html_lower and "cf-browser-verification" not in html_lower
+            and _science_article(Selector(text=html), page_title)):
+        return False
     return (
         "challenge-platform" in html_lower
         or "_cf_chl_opt" in html_lower
@@ -192,6 +200,12 @@ def phase_c_publisher(db, publishers):
         j["publisher"] for j in publishers if j.get("enabled", True)
     }
 
+    if hasattr(type(db), "release_accepted"):
+        db.release_accepted()
+    if (CFG.PREFETCH_NON_RESEARCH and hasattr(db, "conn")
+            and hasattr(type(db), "exclude_article")):
+        excluded = _classify(db, apply=True)
+        logger.info("Phase C: %d non-research records archived", len(excluded))
     processed_count = 0
     phase_limit = CFG.MAX_PAPERS_PER_PHASE
 
@@ -302,7 +316,7 @@ def _close_scraper(scraper):
             logger.debug("Publisher scraper cleanup failed", exc_info=True)
 
 
-def _scrape_publisher(db, publisher, papers):
+def _scrape_publisher(db, publisher, papers, *, manual=False):
     """Use one independent deadline per route for each target DOI."""
     routes = access_routes("C", source_proxy(publisher))
     scraper = None
@@ -320,9 +334,13 @@ def _scrape_publisher(db, publisher, papers):
                     db, doi, "MissingPageURL: No publisher page URL", timestamp,
                 )
                 continue
-            if CFG.PREFETCH_NON_RESEARCH and _non_research_title(paper["title"]):
-                db.insert_skipped_doi(doi, "NonResearchPreFetch", timestamp)
-                db.delete_paper(doi)
+            keep = _row_value(paper, "article_filter") == "keep"
+            reason = _title_reason(publisher, paper["title"])
+            if CFG.PREFETCH_NON_RESEARCH and not keep and reason:
+                if manual:
+                    logger.info("Manual retry skipped non-research title [%s]", doi)
+                    return
+                db.exclude_article(doi, reason)
                 continue
 
             last_error = None
@@ -377,7 +395,7 @@ def _scrape_publisher(db, publisher, papers):
                         scraper, url, doi, deadline, budget,
                         need_abstract=not _row_value(paper, "abstract"),
                     )
-                    if CFG.POSTFETCH_NON_RESEARCH and _non_research_title(parsed.title):
+                    if CFG.POSTFETCH_NON_RESEARCH and not keep and _title_reason(publisher, parsed.title):
                         raise NonResearchPageError("Non-research page")
                     db.update_publisher_page(
                         doi, parsed.abstract or "", json.dumps(parsed.authors or [], ensure_ascii=False),
@@ -389,13 +407,19 @@ def _scrape_publisher(db, publisher, papers):
                     last_error = None
                     break
                 except AcceptedPaperError:
-                    db.delete_paper(doi)
+                    db.defer_accepted(doi, getattr(scraper, "html", "") or "")
                     outcome = "skipped"
                     last_error = None
                     break
-                except NonResearchPageError:
-                    db.insert_skipped_doi(doi, "NonResearchPageError", timestamp)
-                    db.delete_paper(doi)
+                except NonResearchPageError as error:
+                    if keep:
+                        _record_publisher_failure(
+                            db, doi, "人工保留的条目无法由当前栏目解析器处理",
+                            timestamp, failure_kind="parse_error",
+                        )
+                    elif not manual:
+                        reason = str(error) if str(error).startswith("Science section: ") else "非研究栏目"
+                        db.exclude_article(doi, "出版社页面 · " + reason)
                     outcome = "skipped"
                     last_error = None
                     break
@@ -469,7 +493,7 @@ def _scrape_publisher(db, publisher, papers):
                         publisher, consecutive_failures,
                     )
                     break
-            if publisher_paused(db, publisher):
+            if manual or publisher_paused(db, publisher):
                 break
             time.sleep(random.uniform(CFG.PUBLISHER_PAGE_DELAY_MIN, CFG.PUBLISHER_PAGE_DELAY_MAX))
     finally:
@@ -488,10 +512,6 @@ def _prewarm(scraper, deadline):
         return False
     finally:
         scraper._paper_deadline = None
-
-
-def _non_research_title(title):
-    return any((title or "").lower().startswith(keyword) for keyword in CFG.NON_RESEARCH_KEYWORDS)
 
 
 def _save_snapshot(save, url, doi):

@@ -11,6 +11,7 @@ import requests
 from config import CFG
 from common import format_error_for_record
 from db.database import DatabaseClient, FetchStatus
+from pipeline.article_types import _crossref_notice, _title_reason
 from pipeline.access import pause_publisher, publisher_paused
 from sources.crossref import CrossrefClient, NotFoundError
 from sources.openalex import (
@@ -162,6 +163,14 @@ def phase_b_crossref(db):
 
         try:
             crossrefPaper = crClient.fetch_by_doi(paperDOI)
+
+            if (CFG.PREFETCH_NON_RESEARCH and hasattr(type(db), "exclude_article")
+                    and "article_filter" in paper_task.keys() and not paper_task["article_filter"]):
+                reason = _crossref_notice(getattr(crossrefPaper, "raw", None), paperDOI)
+                reason = reason or _title_reason(paper_task["publisher"], crossrefPaper.title)
+                if reason:
+                    db.exclude_article(paperDOI, reason)
+                    continue
 
             if not crossrefPaper.authors:
                 # 设计契约：作者为空视为 FAILED（tasks.md 2026-05-23 / design.md）

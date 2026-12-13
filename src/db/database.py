@@ -49,6 +49,7 @@ from zoneinfo import ZoneInfo
 from enum import Enum
 
 from common import clean_extracted_text
+from article_evidence import _record
 
 
 # The latest manual decision is an override, not an additional signal.  Keep
@@ -75,6 +76,7 @@ CASE
 END
 """
 E2_SCREEN_ELIGIBLE_SQL = """
+coalesce(article_filter, 'keep') = 'keep' AND
 relevance_screen_status = 'success'
 AND (relevance_screen_category IN ('A', 'B', 'C')
      OR (relevance_screen_category = 'D'
@@ -102,7 +104,7 @@ THEN coalesce(mineru_defer_reason, CASE WHEN EXISTS (
 ) THEN 'cooldown_hint' END) END
 """
 E2_RECOVERY_SQL = (
-    f"(({E2_FAILURE_SQL} OR ({E2_DEFER_SQL}) <> ''))"
+    f"(coalesce(article_filter, 'keep') = 'keep' AND ({E2_FAILURE_SQL} OR ({E2_DEFER_SQL}) <> ''))"
 )
 
 
@@ -706,10 +708,70 @@ class DatabaseClient:
             self._add_column_if_missing(col_def)
         self.conn.commit()
 
+        self.ensure_article_filter_columns()
         # Existing databases keep their final judgement as a screening
         # snapshot; this does not trigger an LLM call or a PDF download.
         self.migrate_relevance_screen_snapshot()
         self.normalize_metadata_text()
+
+    def ensure_article_filter_columns(self):
+        """Add reversible publication decisions without rewriting existing rows."""
+        for column in ("article_filter TEXT", "article_type TEXT", "article_checked REAL",
+                       "accepted_until REAL"):
+            self._add_column_if_missing(column)
+        self.conn.executescript("""
+            CREATE TABLE IF NOT EXISTS article_review_html (
+                sha256 TEXT PRIMARY KEY, html_gzip BLOB NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS article_reviews (
+                id INTEGER PRIMARY KEY, doi TEXT NOT NULL, publisher TEXT,
+                journal TEXT, title TEXT, action TEXT NOT NULL, reason TEXT NOT NULL,
+                note TEXT, source TEXT NOT NULL, previous_filter TEXT,
+                html_sha256 TEXT REFERENCES article_review_html(sha256),
+                verification TEXT NOT NULL, sections TEXT, created_at REAL NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS article_reviews_doi ON article_reviews(doi, id);
+        """)
+        self.conn.commit()
+
+    def defer_accepted(self, doi, html=""):
+        """Defer an accepted manuscript while retaining the DOI and its evidence.
+
+        Parameters
+        ----------
+        doi : str
+            Manuscript DOI.
+        html : str, optional
+            Offline publisher snapshot, retained only with a verified DOI.
+        """
+        with self.conn:
+            paper = self.conn.execute(
+                "SELECT * FROM papers WHERE doi=? AND coalesce(article_filter,'keep')='keep'",
+                (doi,),
+            ).fetchone()
+            if not paper:
+                return
+            try:
+                _record(self.conn, paper, "accepted", "Accepted Paper",
+                        source="publisher", html=html)
+            except ValueError:
+                _record(self.conn, paper, "accepted", "Accepted Paper",
+                        source="publisher", note="页面未通过样本校验，未保存 HTML")
+            self.conn.execute(
+                """UPDATE papers SET article_filter='accepted', accepted_until=?
+                   WHERE doi=?""", (time.time() + 7 * 86400, doi),
+            )
+
+    def release_accepted(self):
+        """Return due manuscripts to the normal publisher queue without bypassing cooldown."""
+        with self.conn:
+            self.conn.execute(
+                """UPDATE papers SET article_filter=NULL, accepted_until=NULL,
+                   publisher_page_fetched_status='pending', publisher_page_fetched_error=NULL,
+                   publisher_page_failure_kind=NULL, publisher_page_retry_after=NULL,
+                   publisher_page_retry_count=0
+                   WHERE article_filter='accepted' AND accepted_until<=?""", (time.time(),),
+            )
 
     def _add_column_if_missing(self, column_definition, table_name="papers"):
         """Add a schema column, ignoring only duplicate-column errors.
@@ -841,6 +903,22 @@ class DatabaseClient:
         )
         self.conn.commit()
 
+    def exclude_article(self, doi, reason):
+        """Retain a non-research article outside automated queues.
+
+        Parameters
+        ----------
+        doi : str
+            Identifier of the existing paper.
+        reason : str
+            Source and classification evidence.
+        """
+        self.conn.execute(
+            "UPDATE papers SET article_filter=? WHERE doi=? AND article_filter IS NULL",
+            (reason, doi),
+        )
+        self.conn.commit()
+
     def get_pendings(self, status_field):
         """
         获取某状态列的值为 'pending' 的所有论文。
@@ -857,7 +935,7 @@ class DatabaseClient:
         self._validate_column(status_field)
         cur = self.conn.execute(f"""
         SELECT * FROM papers
-        WHERE {status_field} = 'pending'
+        WHERE {status_field} = 'pending' AND coalesce(article_filter, 'keep') = 'keep'
         ORDER BY created_date
         """)
         return cur.fetchall()
@@ -898,7 +976,7 @@ class DatabaseClient:
         query = """
             SELECT * FROM papers
             WHERE publisher_page_fetched_status = 'pending'
-              AND publisher = ?
+              AND coalesce(article_filter, 'keep') = 'keep' AND publisher = ?
         """
         if skip_crossref_abstract:
             query += """AND NOT (
@@ -928,7 +1006,7 @@ class DatabaseClient:
         self._validate_column(status_field)
         cur = self.conn.execute(f"""
             SELECT * FROM papers
-            WHERE {status_field} = ? AND publisher = ?
+            WHERE {status_field} = ? AND publisher = ? AND coalesce(article_filter, 'keep') = 'keep'
             ORDER BY created_date
         """, (status_value, publisher))
         return cur.fetchall()
@@ -1457,7 +1535,8 @@ class DatabaseClient:
             Number of rows reset to ``pending``.
         """
         max_retries = max(1, int(bot_max_retries))
-        conditions = ["publisher_page_fetched_status = 'failed'"]
+        conditions = ["publisher_page_fetched_status = 'failed'",
+                      "coalesce(article_filter, 'keep') = 'keep'"]
         parameters = []
         if not force_bot_blocks:
             conditions.append(
@@ -2861,7 +2940,7 @@ class DatabaseClient:
         FROM papers AS p
         LEFT JOIN latest_relevance_review
           ON latest_relevance_review.doi = p.doi
-        WHERE p.llm_summary_status = 'pending'
+        WHERE p.llm_summary_status = 'pending' AND coalesce(p.article_filter, 'keep') = 'keep'
           AND p.llm_relevance_status = 'success'
           AND ({EFFECTIVE_RELEVANCE_CATEGORY_SQL} IN ('A', 'B')
                OR (? <> '' AND {EFFECTIVE_RELEVANCE_CATEGORY_SQL} = 'C'
@@ -3111,7 +3190,7 @@ class DatabaseClient:
         FROM papers AS p
         LEFT JOIN latest_relevance_review
           ON latest_relevance_review.doi = p.doi
-        WHERE p.report_date IS NULL
+        WHERE p.report_date IS NULL AND coalesce(p.article_filter, 'keep') = 'keep'
           AND (
             (
               p.llm_summary_status = 'success'
@@ -3358,6 +3437,7 @@ class DatabaseClient:
         return [row[0] for row in self.conn.execute(
             """SELECT doi FROM papers
                WHERE openalex_metadata_fetched_status = 'failed'
+                 AND coalesce(article_filter, 'keep') = 'keep'
                  AND openalex_metadata_fetched_error LIKE '%OpenAlex returned a different DOI%'
                  AND openalex_metadata_fetched_date < ?
                  AND cr_metadata_fetched_status <> 'pending'

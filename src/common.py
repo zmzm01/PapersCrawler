@@ -113,6 +113,7 @@ class Paper:
     authors: List[str] | None = None
     pdf_url: str | None = None
     url: str | None = None
+    article_type: str | None = None
 
 
 # ---------- 共享异常 ----------

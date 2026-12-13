@@ -6,6 +6,7 @@ const I18N = {
   zh: {
     'nav.dashboard': '仪表盘',
     'nav.papers': '论文',
+    'nav.c': 'Phase C 人工处理',
     'nav.e2': 'E2 失败与延期',
     'nav.report': '报告',
     'nav.review': '人工审核',
@@ -73,6 +74,7 @@ const I18N = {
   en: {
     'nav.dashboard': 'Dashboard',
     'nav.papers': 'Papers',
+    'nav.c': 'Phase C Recovery',
     'nav.e2': 'E2 Failures & Deferrals',
     'nav.report': 'Report',
     'nav.review': 'Manual Review',

@@ -170,6 +170,10 @@ pipeline:
 
   # 过滤 Nature 新闻 (d41586 DOI)，只保留研究论文
   skip_nature_news: true
+  # Science 缺摘要时按 DOI 批量查询 Europe PMC 文章类型
+  science_type_lookup: true
+  prefetch_non_research: true
+  postfetch_non_research: true
 
 # ---------------------------------------------------------------------------
 # Source access 参数（访问出版商及其他论文来源站点的策略）

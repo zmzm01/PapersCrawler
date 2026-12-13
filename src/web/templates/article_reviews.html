@@ -1,0 +1,42 @@
+{% extends "base.html" %}
+{% block title %}文章判定记录{% endblock %}
+{% block content %}
+{% set actions = {'exclude':'非研究','keep':'保留研究','restore':'恢复处理','accepted':'待正式发表','sample':'补充样本','suggest':'栏目建议'} %}
+<div class="pc-center">
+<header class="pc-heading">
+  <div><span class="pc-kicker">PHASE C　/　样本库</span><h2>文章判定记录</h2>
+    <p>每次判定独立保存。恢复处理后仍保留原判定与样本。</p>
+  </div>
+  <a class="btn btn-secondary" href="/phase-c">返回处理中心</a>
+</header>
+<div class="pc-panel">
+<form class="pc-search" method="get">
+  <input name="search" type="search" value="{{ search }}" placeholder="标题、DOI、栏目或备注" aria-label="检索记录">
+  <select name="action" aria-label="操作">
+    <option value="">全部操作</option>
+    {% for key,label in actions.items() %}<option value="{{ key }}" {% if key == action %}selected{% endif %}>{{ label }}</option>{% endfor %}
+  </select>
+  <button class="btn btn-primary">筛选</button>
+  <small>共 {{ total }} 条 · {{ samples }} 条附 HTML</small>
+</form>
+{% for item in records %}
+<article class="pc-entry pc-info">
+  <div class="pc-meta"><span class="pc-source">{{ item.journal or item.publisher }}</span>
+    <span>{{ item.recorded }}</span>
+    <span>{{ {'manual':'人工','publisher':'出版社页面','user_hint':'用户提供'}.get(item.source, item.source) }}</span>
+    <span class="pc-keep">{{ actions.get(item.action,item.action) }} · {{ item.reason }}</span>
+  </div>
+  <h3>{{ item.title }}</h3>
+  <small>{{ item.doi }}</small>
+  {% if item.note %}<p>{{ item.note }}</p>{% endif %}
+  {% if item.html_sha256 %}<p class="pc-meta">HTML 已留存 · {{ 'DOI 匹配' if item.verification == 'matched' else '人工核对' }} · SHA256 {{ item.html_sha256[:12] }}{% if item.labels %} · 页面标记 {{ item.labels|join(' / ') }}{% endif %}</p>
+  {% else %}<small> · 未附 HTML</small>{% endif %}
+</article>
+{% else %}<p class="pc-note">暂无匹配的判定。</p>{% endfor %}
+</div>
+{% if pages > 1 %}<nav class="review-pagination">
+{% if previous %}<a href="{{ previous }}">上一页</a>{% endif %} {{ page }} / {{ pages }}
+{% if next %}<a href="{{ next }}">下一页</a>{% endif %}
+</nav>{% endif %}
+</div>
+{% endblock %}

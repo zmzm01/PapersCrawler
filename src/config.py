@@ -319,6 +319,7 @@ CFG.MAX_PAPERS_PER_PHASE = 0
 CFG.SKIP_NATURE_NEWS = True
 
 # ---------- 非研究论文检测 ----------
+CFG.SCIENCE_TYPE_LOOKUP = True
 CFG.PREFETCH_NON_RESEARCH = True
 CFG.POSTFETCH_NON_RESEARCH = True
 CFG.GENERATE_EXPLAINED_HTML = True
@@ -629,6 +630,7 @@ def _apply_settings(settings):
     CFG.CROSSREF_LOOKBACK_DAYS_MAX = pp.get("crossref_lookback_days_max", CFG.CROSSREF_LOOKBACK_DAYS_MAX)
     CFG.MAX_PAPERS_PER_PHASE = pp.get("max_papers_per_phase", CFG.MAX_PAPERS_PER_PHASE)
     CFG.SKIP_NATURE_NEWS = pp.get("skip_nature_news", CFG.SKIP_NATURE_NEWS)
+    CFG.SCIENCE_TYPE_LOOKUP = bool(pp.get("science_type_lookup", True))
     CFG.PREFETCH_NON_RESEARCH = pp.get("prefetch_non_research", CFG.PREFETCH_NON_RESEARCH)
     CFG.POSTFETCH_NON_RESEARCH = pp.get("postfetch_non_research", CFG.POSTFETCH_NON_RESEARCH)
     CFG.GENERATE_EXPLAINED_HTML = pp.get("generate_explained_html", CFG.GENERATE_EXPLAINED_HTML)

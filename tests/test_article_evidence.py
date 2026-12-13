@@ -1,0 +1,214 @@
+"""Offline classification evidence, validation and recheck tests."""
+
+import gzip
+import json
+import time
+
+import pytest
+from fastapi import HTTPException
+from starlette.requests import Request
+
+from db.database import DatabaseClient
+from sources.publisher import APSScraper, AcceptedPaperError, ScienceScraper, NonResearchPageError
+from web import app, phase_c
+
+APS = """<html><script>Object.assign(window.apsPageData, {"pageType":"accepted_paper",
+"content":{"id":"10.1103/test"}});</script><h1>Evidence for a result</h1></html>"""
+SCIENCE = """<html><meta name="dc.Identifier" content="10.1126/test">
+<meta property="article:section" content="Careers | Working Life">
+<script>alert('NOT_FOR_WEB')</script></html>"""
+
+
+def _insert(db, doi, publisher):
+    db.insert_rss_basicinfo(doi, "Evidence for a result", "https://doi.org/" + doi,
+                            "Journal", publisher, "2026")
+    db.record_publisher_page_failure(doi, "challenge", "now", "bot_block")
+
+
+def _act(path, action, **fields):
+    with DatabaseClient(path) as db:
+        paper = phase_c._entry(db.conn.execute(phase_c._QUEUE).fetchone())
+    return phase_c._process(path, paper["id"], action, paper["version"], json.dumps(fields).encode())
+
+
+def test_aps_embedded_type_pending_then_recheck(tmp_path):
+    """An accepted article has a real DOI and is checked again after publication."""
+    scraper = APSScraper(tmp_path)
+    scraper.html = APS
+    scraper.page_url = "https://doi.org/10.1103/test"
+    assert scraper.article_citation_doi() == "10.1103/test"
+    with pytest.raises(AcceptedPaperError):
+        scraper.parse_page()
+    with DatabaseClient(tmp_path / "db") as db:
+        db.init_db_papers()
+        _insert(db, "10.1103/test", "aps")
+        db.defer_accepted("10.1103/test", APS)
+        db.release_accepted()
+        row = db.conn.execute("SELECT * FROM papers").fetchone()
+        assert row["article_filter"] == "accepted" and row["accepted_until"] > time.time()
+        assert not db.get_pendings("relevance_screen_status")
+        assert db.conn.execute("SELECT verification FROM article_reviews").fetchone()[0] == "matched"
+        db.conn.execute("UPDATE papers SET accepted_until=0")
+        db.release_accepted()
+        assert db.get_pending_publisher_papers("aps")[0]["doi"] == "10.1103/test"
+
+
+def test_archive_validates_and_deduplicates(tmp_path, monkeypatch):
+    """Exclude and restore are separate immutable events; raw pages remain private."""
+    path = tmp_path / "db"
+    monkeypatch.setattr(app, "DB_PATH", path)
+    with DatabaseClient(path) as db:
+        db.init_db_papers()
+        _insert(db, "10.1126/test", "science")
+    reason = "Careers · Working Life"
+    for payload in ({}, {"reason": "其他非研究内容"},
+                    {"reason": reason, "html": SCIENCE.replace("1126", "1103"), "confirm": True},
+                    {"reason": reason, "html": "<title>Just a moment...</title>", "confirm": True},
+                    {"reason": reason, "html": "<html>unverified</html>"}):
+        with pytest.raises(HTTPException) as failed:
+            _act(path, "exclude", **payload)
+        assert failed.value.status_code == 422
+    _act(path, "exclude", reason=reason, note="Checked heading", html=SCIENCE)
+    _act(path, "restore", reason="需要重新核对", html=SCIENCE)
+    with DatabaseClient(path) as db:
+        rows = db.conn.execute("SELECT * FROM article_reviews ORDER BY id").fetchall()
+        assert [row["action"] for row in rows] == ["exclude", "restore"]
+        assert rows[0]["note"] == "Checked heading"
+        assert "Working Life" in rows[0]["sections"]
+        assert rows[1]["previous_filter"] == "人工 · " + reason
+        blobs = db.conn.execute("SELECT html_gzip FROM article_review_html").fetchall()
+        assert len(blobs) == 1 and gzip.decompress(blobs[0][0]).decode() == SCIENCE
+    request = Request({"type": "http", "path": "/phase-c/reviews", "headers": []})
+    body = app.article_reviews(request, search="working life").body.decode()
+    assert "Checked heading" in body and "NOT_FOR_WEB" not in body
+    _act(path, "accepted", reason="Accepted Paper")
+    assert "待正式发表" in app.phase_c_page(request, state="accepted").body.decode()
+
+
+@pytest.mark.parametrize("section", ["Careers | Working Life", "Policy Forum", "Working Life"])
+def test_science_section(section, tmp_path):
+    """Use explicit Science section metadata even if the title has no cue."""
+    scraper = ScienceScraper(tmp_path)
+    scraper.html = SCIENCE.replace("Careers | Working Life", section)
+    with pytest.raises(NonResearchPageError, match="Science section"):
+        scraper.parse_page()
+
+
+def test_supplement_archive_requires_confirmation_on_save(tmp_path):
+    """Preview alone never archives a file; an opted-in save stores the HTML."""
+    path = tmp_path / "db"
+    with DatabaseClient(path) as db:
+        db.init_db_papers()
+        _insert(db, "10.1126/test", "science")
+        body = """<html><meta name="dc.Type" content="research-article">
+        <meta name="dc.Identifier" scheme="doi" content="10.1126/test">
+        <section id="abstract"><div role="paragraph">Text</div></section></html>"""
+        paper = phase_c._entry(db.conn.execute(phase_c._QUEUE).fetchone())
+        result = phase_c._preview(paper, body.encode())
+        assert not db.conn.execute("SELECT * FROM article_reviews").fetchall()
+        _act(path, "save", **result, html=body)
+        assert db.conn.execute("SELECT action FROM article_reviews").fetchone()[0] == "sample"
+        assert db.conn.execute("SELECT abstract FROM papers").fetchone()[0] == "Text"
+
+
+def test_standalone_sample_without_metadata(tmp_path):
+    """Store a confirmed unparseable article without changing its queue state."""
+    path = tmp_path / "db"
+    with DatabaseClient(path) as db:
+        db.init_db_papers()
+        _insert(db, "10.1126/test", "science")
+    fields = dict(reason="DOI 无法解析", html="<article>Unparsed content</article>")
+    with pytest.raises(HTTPException):
+        _act(path, "sample", **fields)
+    _act(path, "sample", confirm=True, **fields)
+    with DatabaseClient(path) as db:
+        assert db.conn.execute(phase_c._QUEUE).fetchone()["article_filter"] is None
+        assert db.conn.execute("SELECT verification FROM article_reviews").fetchone()[0] == "unverified"
+
+
+@pytest.mark.parametrize("source", [
+    '<link rel="canonical" href="https://www.science.org/doi/10.1126/test">'
+    '<section id="abstract"><p>New <i>result</i></p></section>',
+    '<meta name="citation_doi" content="10.1126/test">'
+    '<meta name="citation_abstract" content="New result">',
+])
+def test_science_fallbacks(tmp_path, source):
+    """Recover alternative Science metadata and paragraph layouts."""
+    scraper = ScienceScraper(tmp_path)
+    scraper.html = '<meta name="dc.Type" content="research-article">' + source
+    paper = scraper.parse_page()
+    assert paper.doi == "10.1126/test"
+    assert " ".join(paper.abstract.split()) == "New result"
+
+
+@pytest.mark.parametrize(("section", "reason"), [
+    ("Introduction to Special Issue", "introduction to special issue"),
+    ("Books et al.", "books et al"),
+    ("Policy Forum", "policy forum"),
+    ("Research Highlights", "research highlights"),
+])
+def test_science_article_header(tmp_path, section, reason):
+    """Read the main section even when dc.Type only says introduction."""
+    scraper = ScienceScraper(tmp_path)
+    scraper.html = f"""<meta name="dc.Type" content="introduction">
+    <header><div class="meta-panel__type"><span>{section}</span></div></header>"""
+    with pytest.raises(NonResearchPageError, match="Science section: " + reason):
+        scraper.parse_page()
+
+
+def test_science_print_story(tmp_path):
+    """Identify the print version independently from the online news DOI."""
+    from article_evidence import _inspect_html
+    from pipeline.phase_c import _has_bot_markers
+
+    scraper = ScienceScraper(tmp_path)
+    scraper.html = """<html><meta name="publication_doi" content="10.1126/science.web">
+    <ul class="news-article__hero__top-meta"><li><a>Careers</a></li>
+    <li><a>Working Life</a></li></ul><h1>Title</h1>
+    <div><span>A version of this story appeared in Science, Vol 394.</span>
+    <a href="/doi/epdf/10.1126/science.print">PDF</a></div>
+    <a href="/doi/epdf/10.1126/science.other">Related</a>
+    <script src="/challenge-platform"></script></html>"""
+    assert not scraper._is_bot_page(scraper.html)
+    assert not _has_bot_markers(scraper.html)
+    assert scraper.article_citation_doi() == "10.1126/science.print"
+    assert _inspect_html(scraper.html, "10.1126/science.print")[1] == "matched"
+    with pytest.raises(ValueError):
+        _inspect_html(scraper.html, "10.1126/science.other")
+    with pytest.raises(NonResearchPageError, match="working life"):
+        scraper.parse_page()
+
+
+def test_science_embedded_script_and_related_links(tmp_path):
+    """A shared script and related column links do not override article evidence."""
+    from pipeline.phase_c import _has_bot_markers
+
+    scraper = ScienceScraper(tmp_path)
+    scraper.html = """<html><meta name="dc.Type" content="research-article">
+    <meta name="dc.Identifier" content="aef6880">
+    <meta name="publication_doi" content="10.1126/sciadv.aef6880">
+    <header><div class="meta-panel__type"><span>Research Article</span></div></header>
+    <h1>Challenges in biology</h1><section id="abstract"><p>Results</p></section>
+    <aside><a>Working Life</a></aside><script src="/challenge-platform"></script></html>"""
+    assert not scraper._is_bot_page(scraper.html, "Challenges in biology")
+    assert not _has_bot_markers(scraper.html)
+    assert scraper.parse_page().doi == "10.1126/sciadv.aef6880"
+    for check in (scraper._is_bot_page, _has_bot_markers):
+        assert check(scraper.html, "Just a moment...")
+        assert check(scraper.html + "<script>_cf_chl_opt</script>")
+
+
+def test_replay_sample_does_not_commit_fields(tmp_path):
+    """Reparse stored HTML for the same paper without changing queue status."""
+    path = tmp_path / "db"
+    with DatabaseClient(path) as db:
+        db.init_db_papers()
+        _insert(db, "10.1126/test", "science")
+    html = """<meta name="dc.Type" content="research-article">
+    <meta name="citation_doi" content="10.1126/test">
+    <section id="abstract"><p>New result</p></section>"""
+    _act(path, "sample", reason="页面结构异常", html=html)
+    assert _act(path, "replay")["abstract"] == "New result"
+    with DatabaseClient(path) as db:
+        assert not db.conn.execute(phase_c._QUEUE).fetchone()["abstract"]
+        assert db.conn.execute("SELECT COUNT(*) FROM article_reviews").fetchone()[0] == 1

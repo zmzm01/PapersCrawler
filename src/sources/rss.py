@@ -157,6 +157,7 @@ class RSSProcessor:
                 title=clean_extracted_text(entry.get("title", "")) or "",
                 url=clean_extracted_text(entry.get("link", "")) or "",
                 date=dt,
+                article_type=entry.get("dc_type"),
             )
             papers.append(paper)
         return papers

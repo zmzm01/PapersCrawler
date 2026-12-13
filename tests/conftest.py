@@ -25,3 +25,4 @@ def disable_production_proxy_pool(monkeypatch):
     from config import CFG
     monkeypatch.setattr(CFG, "PHASE_C_POOL", {"enabled": False})
     monkeypatch.setattr(CFG, "OPENALEX_ENABLED", False)
+    monkeypatch.setattr(CFG, "SCIENCE_TYPE_LOOKUP", False)
