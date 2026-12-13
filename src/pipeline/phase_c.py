@@ -459,6 +459,9 @@ def _scrape_publisher(db, publisher, papers):
             else:
                 _finish_failure(db, doi, timestamp, last_error, bot_blocked)
                 consecutive_failures += 1
+                if _page_failure_kind(last_error) == "proxy_connection":
+                    logger.warning("Phase C %s: proxy unavailable, remaining papers pending", publisher)
+                    break
                 if consecutive_failures >= CFG.PUBLISHER_MAX_CONSECUTIVE_FAILURES:
                     logger.warning(
                         "Publisher %s: stopping remaining article page access for this run "
@@ -525,6 +528,8 @@ def _page_failure_kind(error):
     if isinstance(error, ArticleNavigationTimeout):
         return "navigation_timeout"
     if isinstance(error, ArticleNavigationError):
+        if str(error).startswith("Proxy connection failed"):
+            return "proxy_connection"
         return "navigation_failed"
     if isinstance(error, AccessBudgetExceeded):
         return "access_budget"

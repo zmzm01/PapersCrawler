@@ -109,7 +109,7 @@ def test_article_retries_transient_navigation_and_rejects_other_doi(tmp_path, mo
 
     scraper.page.wait_for_timeout.side_effect = wait
     scraper.parse_page = lambda: Paper(doi="10.1000/other", title="Other", abstract="Abstract")
-    with pytest.raises(PageParseError, match="fields unavailable"):
+    with pytest.raises(PageParseError, match="fields unavailable.*missing=doi_mismatch"):
         fetch_article(
             scraper, scraper.page.url, "10.1000/current", 2, 2, need_abstract=True,
         )

@@ -1201,14 +1201,14 @@ class DatabaseClient:
 
     def update_openalex_status(self, doi, status, error, status_date):
         """Persist the independent OpenAlex fetch status for a paper."""
-        self.update_process_status(
-            doi, "openalex_metadata_fetched_status", status,
-            "openalex_metadata_fetched_date", status_date,
+        cursor = self.conn.execute(
+            """UPDATE papers SET openalex_metadata_fetched_status = ?,
+               openalex_metadata_fetched_error = ?, openalex_metadata_fetched_date = ?
+               WHERE LOWER(doi) = LOWER(?)""",
+            (status, str(error)[:500] if error else None, status_date, doi),
         )
-        self.conn.execute(
-            "UPDATE papers SET openalex_metadata_fetched_error = ? "
-            "WHERE LOWER(doi) = LOWER(?)", (str(error)[:500] if error else None, doi)
-        )
+        if not cursor.rowcount:
+            raise DataBaseDOINotExists(f"DOI {doi} not found in DB.")
         self.conn.commit()
 
     def add_fulltext_locations(self, doi, locations, source=None):
@@ -2510,7 +2510,7 @@ class DatabaseClient:
             parameters.append(doi)
         return self.conn.execute(
             f"""SELECT id, attempted_at, phase, publisher, doi, operation, backend,
-                       proxy_route, failure_kind, response_json
+                       proxy_route, failure_kind, duration_ms, request_count, response_json
                 FROM browser_backend_events
                 WHERE {" AND ".join(filters)}
                 ORDER BY attempted_at DESC, id DESC LIMIT ? OFFSET ?""",

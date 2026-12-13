@@ -9,7 +9,15 @@
 
   const labels = {success: '成功', failed: '失败', partial: '部分失败',
     skipped: '跳过', pending: '待处理', deferred: '延后', reused: '复用',
-    manual: '人工补传'};
+    manual: '人工补传', doi_mismatch: 'DOI 不匹配', proxy_connection: '代理连接失败',
+    navigation_timeout: '导航超时', fields_unavailable: '文章字段不全', missing_authors: '缺少作者',
+    rate_limited: '限流', bot_block: '网站验证', auth_required: '访问受限', timeout: '超时',
+    missing_data: '数据缺失', parse_error: '解析失败', invalid_pdf: '无效 PDF',
+    no_eligible_pdf: '无可用 PDF', other: '其他', daily_limit: '当日配额',
+    publisher_limit: '出版社配额', publisher_cooldown: '出版社冷却', source_cooldown: '来源冷却',
+    already_reserved: '当天已预约', cr_metadata_fetched: 'Crossref', openalex_metadata_fetched: 'OpenAlex',
+    publisher_page_fetched: '出版社页面', relevance_screen: '初筛', mineru_parse: '全文处理',
+    llm_relevance: '终审', llm_summary: '摘要'};
   const modes = {daily: '每日', weekly: '每周', all: '全量', custom: '手动'};
 
   function element(parent, tag, text) {
@@ -36,15 +44,28 @@
     for (const phase of run.phases) {
       const parts = [`${phase.name} · ${labels[phase.status]} · ${phase.duration_seconds.toFixed(1)} 秒`];
       if (phase.failure_kind) parts.push(phase.failure_kind);
+      if (phase.reason && phase.reason !== 'other') parts.push(labels[phase.reason] || phase.reason);
       if (phase.status !== 'skipped') {
         if (metrics.categories?.[phase.name]) parts.push(countsText(metrics.categories[phase.name]));
         if (metrics.paper_statuses?.[phase.name]) parts.push(countsText(metrics.paper_statuses[phase.name]));
-        if (metrics.failure_kinds?.[phase.name]) parts.push(countsText(metrics.failure_kinds[phase.name]));
+        const sources = metrics.source_failures?.[phase.name];
+        if (sources) {
+          for (const [source, counts] of Object.entries(sources)) {
+            parts.push(`${labels[source] || source}　${countsText(counts)}`);
+          }
+        } else if (metrics.failure_kinds?.[phase.name]) {
+          parts.push(countsText(metrics.failure_kinds[phase.name]));
+        }
       }
       element(detail, 'p', parts.join(' · '));
+      const issues = metrics.phase_issues?.[phase.name];
+      if (issues) element(detail, 'p', `${phase.name} 诊断　${countsText(issues)}`);
     }
     if (metrics.pdf_download && Object.keys(metrics.pdf_download).length) {
       element(detail, 'p', `E2 PDF 下载　${countsText(metrics.pdf_download)}`);
+    }
+    if (Object.keys(metrics.pdf_deferrals || {}).length) {
+      element(detail, 'p', `E2 延期原因　${countsText(metrics.pdf_deferrals)}`);
     }
     if (metrics.browser?.length) {
       const table = element(detail, 'table');

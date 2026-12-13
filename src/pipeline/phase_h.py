@@ -12,6 +12,7 @@ import re
 from datetime import datetime
 from pathlib import Path
 
+from pipeline.run_history import record_phase_issue
 from config import (
     CFG, EMAIL_TEMPLATE_DIR,
     load_email_config, load_email_recipients,
@@ -77,15 +78,18 @@ def phase_h_email(db, auto_dir, report_path=None, to_addrs=None):
     try:
         email_cfg = load_email_config()
     except Exception as e:
+        record_phase_issue(db, "H", "邮件配置解析", e)
         logger.warning(f"Email config parse failed: {e}")
         return
     if not email_cfg:
+        record_phase_issue(db, "H", "未配置邮件")
         logger.info("Phase H: no email config, skipping")
         return
 
     username = email_cfg.get("username", "")
     password = email_cfg.get("password", "")
     if not username or not password or "@" not in username:
+        record_phase_issue(db, "H", "未配置凭据")
         logger.info("Phase H: email credentials not configured, skipping")
         return
 
@@ -93,6 +97,7 @@ def phase_h_email(db, auto_dir, report_path=None, to_addrs=None):
     if to_addrs is None:
         to_addrs = load_email_recipients()
     if not to_addrs:
+        record_phase_issue(db, "H", "无收件人")
         logger.info("Phase H: no recipients, skipping")
         return
     logger.info(f"Phase H: {len(to_addrs)} recipient(s)")

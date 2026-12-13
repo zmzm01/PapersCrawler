@@ -1,6 +1,7 @@
 """Capture and query durable pipeline summaries without scanning log files."""
 
 import json
+import re
 import sqlite3
 from collections import Counter
 from contextlib import closing
@@ -18,23 +19,61 @@ _PHASE_COLUMNS = {
 }
 _CLASSIFIED = {"relevance_screen", "llm_relevance"}
 _MODES = ("daily", "weekly", "all", "custom")
+_MAX_SQLITE_OFFSET = (1 << 63) - 1
 
 
 def _failure_kind(message):
     """Return a stable category without storing user or provider error text."""
     message = (message or "").lower()
+    message = re.sub(r"\b(?:status(?: code)?|error code)[:= ]+(\d{3})\b", r"http \1", message)
+    if re.match(r"^(401|403|429)\b", message):
+        message = "http " + message
     patterns = {
-        "rate_limited": ("429", "rate limit"),
-        "bot_block": ("bot block", "captcha", "verification page"),
+        "doi_mismatch": ("returned a different doi", "missing=doi_mismatch"),
+        "proxy_connection": ("proxy connection failed", "proxyerror"),
+        "navigation_timeout": ("navigation timed out", "articlenavigationtimeout"),
+        "fields_unavailable": ("target article fields unavailable",),
+        "invalid_pdf": ("invalid pdf", "未返回有效 pdf"),
+        "no_eligible_pdf": ("missingpdfcandidate", "no eligible pdf"),
+        "missing_authors": ("no authors", "author data missing"),
+        "rate_limited": ("http 429", "rate limit", "ratelimited", "too many requests"),
+        "bot_block": ("bot block", "captcha", "verification page", "publisherbotblock", "challenge response"),
         "timeout": ("timed out", "timeout"),
-        "auth_required": ("401", "403", "authentication", "access denied"),
+        "auth_required": ("http 401", "http 403", "authentication", "access denied", "accessdenied"),
         "missing_data": ("missing", "not found", "no pdf url"),
-        "parse_error": ("parseerror", "jsondecodeerror", "invalid pdf"),
+        "parse_error": ("parseerror", "jsondecodeerror", "validationerror", "invalid json"),
+        "connection_error": ("connectionerror", "connection refused", "connection reset"),
+        "storage_error": ("no space left", "disk is full", "database is locked"),
+        "permission_error": ("permission denied", "permissionerror"),
+        "upstream_error": ("http 500", "http 502", "http 503", "http 504"),
     }
     for kind, fragments in patterns.items():
         if any(fragment in message for fragment in fragments):
             return kind
     return "other"
+
+
+def record_phase_issue(database, phase, operation, error=None):
+    """Record a bounded diagnostic separately from final paper counts.
+
+    Parameters
+    ----------
+    database : DatabaseClient
+        Runner database with optional invocation capture.
+    phase : str
+        Pipeline phase name.
+    operation : str
+        Static operation name or configured journal identifier.
+    error : Exception, optional
+        Exception to classify without retaining its message.
+    """
+    recorder = getattr(type(database), "record_run_counter", None)
+    if recorder is None:
+        return
+    reason = _failure_kind(str(error)) if error is not None else "skipped"
+    if reason == "other":
+        reason = type(error).__name__
+    recorder(database, "issues:" + phase, f"{operation} · {reason}")
 
 
 class RunHistoryCapture:
@@ -104,13 +143,16 @@ class RunHistoryCapture:
         categories = {stage: dict.fromkeys("ABCD", 0) for stage in ("E", "E3")}
         samples = []
         sample_counts = Counter()
+        source_failures = {}
         for stage, source, doi, status, category, error in self.connection.execute(
             "SELECT * FROM run_history_paper_results ORDER BY stage, source, doi"
         ):
             statuses[stage][status or "pending"] += 1
             if status == "failed":
                 failure_counts[stage] += 1
-                failure_kinds.setdefault(stage, Counter())[_failure_kind(error)] += 1
+                kind = _failure_kind(error)
+                failure_kinds.setdefault(stage, Counter())[kind] += 1
+                source_failures.setdefault(stage, {}).setdefault(source, Counter())[kind] += 1
                 if sample_counts[source] < 20:
                     samples.append({
                         "stage": stage, "source": source, "doi": doi,
@@ -140,6 +182,12 @@ class RunHistoryCapture:
             "paper_statuses": statuses,
             "failure_counts": failure_counts,
             "failure_kinds": failure_kinds,
+            "source_failures": source_failures,
+            "phase_issues": {
+                group.removeprefix("issues:"): counts
+                for group, counts in self.counters.items() if group.startswith("issues:")
+            },
+            "pdf_deferrals": self.counters.get("pdf_deferrals", Counter()),
             "pdf_download": self.counters.get("pdf_download", Counter()),
             "browser": browser,
         }
@@ -161,6 +209,7 @@ def save_run(connection, result):
         "name": phase.name, "status": phase.status,
         "duration_seconds": phase.duration_seconds,
         "failure_kind": phase.failure_kind,
+        "reason": _failure_kind(phase.error) if phase.error else None,
     } for phase in result.phase_results]
     connection.execute(
         """INSERT INTO pipeline_run_history
@@ -177,8 +226,9 @@ def list_runs(db_path, *, mode=None, start=None, end=None, limit=50, offset=0):
     """Query paginated invocation summaries by local completion date."""
     if mode and mode not in _MODES:
         raise ValueError("unknown run mode")
-    if not 1 <= limit <= 200 or offset < 0:
-        raise ValueError("limit must be 1–200 and offset must be nonnegative")
+    if not 1 <= limit <= 200 or not 0 <= offset <= _MAX_SQLITE_OFFSET:
+        raise ValueError("limit must be 1–200 and offset a nonnegative 64-bit integer")
+    mode = mode or None
     start = date.fromisoformat(start) if start else None
     end = date.fromisoformat(end) if end else None
     if start and end and start > end:

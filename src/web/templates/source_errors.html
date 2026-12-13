@@ -8,7 +8,7 @@
 {% set reasons = {
   'bot_block': '站点验证', 'auth_required': '权限拒绝或需登录',
   'rate_limited': '限流', 'navigation_timeout': '导航超时',
-  'navigation_failed': '导航失败', 'parse_error': '字段未就绪',
+  'proxy_connection': '代理连接失败', 'navigation_failed': '导航失败', 'parse_error': '字段未就绪',
   'prewarm_failed': '预热失败', 'launch_error': '启动失败',
   'source_cooldown': '来源冷却', 'access_budget': '访问超时',
   'invalid_pdf': '响应不是有效 PDF', 'download_error': '下载失败'
@@ -62,7 +62,14 @@
       </td>
       <td class="e2-error" data-label="响应证据">
         <div>
+          {% if event.duration_ms is not none %}<p>耗时 {{ event.duration_ms }} ms</p>{% endif %}
+          {% if event.request_count is not none %}<p>请求 {{ event.request_count }} 次</p>{% endif %}
           {% if event.response %}
+          {% if event.response.transport %}<p>传输 · {{ event.response.transport }}</p>{% endif %}
+          {% if event.response.pdf_request_sent is defined %}
+          <p>{{ '已发送 PDF 请求' if event.response.pdf_request_sent else '尚未发送 PDF 请求' }}</p>
+          <p>{{ '已配置文章页预访问' if event.response.article_preflight else '未配置文章页预访问' }}</p>
+          {% endif %}
           {% if event.response.http_status %}<p>HTTP {{ event.response.http_status }}</p>{% endif %}
           {% if event.response.final_host %}<p>{{ event.response.final_host }}</p>{% endif %}
           {% if event.response.cf_mitigated %}<p>CF-Mitigated · {{ event.response.cf_mitigated }}</p>{% endif %}

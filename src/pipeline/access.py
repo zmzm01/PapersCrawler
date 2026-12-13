@@ -71,7 +71,11 @@ def fetch_article(scraper, url, doi, deadline, budget, *, need_pdf=False,
     """Fetch and validate the target article for the requesting phase."""
     target = doi.strip().lower()
 
+    missing = "document"
+
     def parse_ready():
+        nonlocal missing
+        missing = "parse"
         try:
             paper = scraper.parse_page()
         except PageParseError:
@@ -87,13 +91,17 @@ def fetch_article(scraper, url, doi, deadline, budget, *, need_pdf=False,
             return None
         observed = (getattr(paper, "doi", None) or "").strip().lower()
         if observed and observed != target:
+            missing = "doi_mismatch"
             return None
         page_url = str(getattr(scraper, "page_url", url))
         page_path = unquote(urlsplit(page_url).path).rstrip("/").lower()
         if not observed and not page_path.endswith("/" + target):
+            missing = "doi"
             return None
         if need_pdf:
+            missing = "pdf_url"
             return paper if paper.pdf_url else None
+        missing = "title" if not paper.title else "abstract"
         return paper if paper.title and (paper.abstract or not need_abstract) else None
 
     scraper._paper_deadline = deadline
@@ -107,6 +115,10 @@ def fetch_article(scraper, url, doi, deadline, budget, *, need_pdf=False,
         if result is None:
             raise PageParseError("Target article fields unavailable")
         return result
+    except PageParseError as error:
+        if "Target article fields unavailable" in str(error):
+            raise PageParseError(f"{error} (stage=fields missing={missing})") from error
+        raise
     finally:
         scraper._page_attempt_seconds = CFG.PUBLISHER_PAPER_BUDGET_SECONDS
         scraper._page_readiness = None

@@ -83,6 +83,7 @@ def test_history_is_connection_local_and_idempotent(tmp_path, monkeypatch):
             assert dashboard.status_code == 200
             assert "run-history.js" in dashboard.text
             assert (await client.get("/pipeline/run-history?start=invalid")).status_code == 422
+            assert (await client.get("/pipeline/run-history?offset=9223372036854775808")).status_code == 422
 
     asyncio.run(check_endpoint())
 
@@ -110,3 +111,51 @@ def test_runner_records_partial_run(tmp_path, monkeypatch):
     assert record["phases"][1]["failure_kind"] == "RuntimeError"
     assert record["metrics"]["discovery"]["A-RSS"] == 1
     assert "payload" not in json.dumps(record)
+
+
+def test_history_captures_new_openalex_error(tmp_path):
+    """A status write exposes the current error to the same history trigger."""
+    with DatabaseClient(tmp_path / "papers.db") as database:
+        database.init_db_papers()
+        _insert(database, "10/test/metadata")
+        database.update_openalex_status("10/test/metadata", "failed", "timeout", "earlier")
+        capture = RunHistoryCapture(database.conn)
+        capture.phase = "B"
+        database.update_openalex_status("10/TEST/METADATA", "failed", "HTTP 403", "now")
+        history, metrics = capture.collect()
+        assert history["failure_kinds"]["B"] == {"auth_required": 1}
+        assert metrics["error_samples"][0]["message"] == "HTTP 403"
+
+
+def test_history_separates_metadata_failures_and_pdf_deferrals(tmp_path):
+    """Numeric DOI fragments must not become HTTP errors or leak payloads."""
+    with DatabaseClient(tmp_path / "papers.db") as database:
+        database.init_db_papers()
+        _insert(database, "10/test/429")
+        capture = RunHistoryCapture(database.conn)
+        capture.phase = "B"
+        database.update_openalex_status(
+            "10/test/429", "failed", "OpenAlex returned a different DOI: secret429", "now",
+        )
+        capture.count("pdf_deferrals", "publisher_cooldown")
+        history, _ = capture.collect()
+        assert history["source_failures"]["B"]["openalex_metadata_fetched"] == {"doi_mismatch": 1}
+        assert history["pdf_deferrals"] == {"publisher_cooldown": 1}
+        assert "secret429" not in json.dumps(history)
+
+
+def test_optional_diagnostics_do_not_change_final_counts(tmp_path):
+    """Optional exports and unconfigured mail remain distinct from failures."""
+    from pipeline.run_history import record_phase_issue
+
+    with DatabaseClient(tmp_path / "papers.db") as database:
+        database.init_db_papers()
+        capture = RunHistoryCapture(database.conn)
+        database._run_history_capture = capture
+        record_phase_issue(database, "G", "export", PermissionError("permission denied: secret"))
+        record_phase_issue(database, "H", "no recipients")
+        history, _ = capture.collect()
+        assert history["phase_issues"]["G"] == {"export · permission_error": 1}
+        assert history["phase_issues"]["H"] == {"no recipients · skipped": 1}
+        assert not sum(history["failure_counts"].values())
+        assert "secret" not in json.dumps(history)

@@ -10,6 +10,7 @@ import logging
 from datetime import datetime
 from pathlib import Path
 
+from pipeline.run_history import record_phase_issue
 from config import CFG, DB_PATH, PUBLIC_EXPORT_DIR, load_keywords
 from db.database import (
     EFFECTIVE_RELEVANCE_CATEGORY_SQL,
@@ -140,7 +141,8 @@ def phase_g_report(db, auto_dir, user_dir, doi_list=None):
             from tools.export_public_reports import export_reports
             exported = export_reports(PUBLIC_EXPORT_DIR, Path(auto_dir), DB_PATH)
             logger.info(f"Public report export updated: {exported} report(s) -> {PUBLIC_EXPORT_DIR}")
-        except Exception:
+        except Exception as error:
+            record_phase_issue(db, "G", "公开报告导出", error)
             logger.warning("Public report export failed — canonical report is still complete", exc_info=True)
 
     # 写完 md 后条件性生成 explained.html（仅自动报告）
@@ -150,7 +152,8 @@ def phase_g_report(db, auto_dir, user_dir, doi_list=None):
             html_path = Path(auto_dir) / f"report_{date_str}_explained.html"
             write_explained_html(db, html_path)
             logger.info(f"Explained HTML written: {html_path.name}")
-        except Exception:
+        except Exception as error:
+            record_phase_issue(db, "G", "解读页面生成", error)
             logger.warning(
                 "Explained HTML generation failed — md report is still complete",
                 exc_info=True,

@@ -794,6 +794,7 @@ class BasePublisherScraper:
             for attempt in range(2):
                 try:
                     navigation_timeout = self._navigation_timeout()
+                    navigation_started = time.monotonic()
                     self.source_request_count += 1
                     response = self.page.goto(
                         url, wait_until="commit", timeout=navigation_timeout,
@@ -802,6 +803,14 @@ class BasePublisherScraper:
                     raise
                 except Exception as error:
                     check_rejected()
+                    for marker in (
+                        "ERR_PROXY_CONNECTION_FAILED", "ERR_TUNNEL_CONNECTION_FAILED",
+                        "NS_ERROR_PROXY_CONNECTION_REFUSED", "NS_ERROR_UNKNOWN_PROXY_HOST",
+                    ):
+                        if marker in str(error):
+                            raise ArticleNavigationError(
+                                f"Proxy connection failed (stage=navigation code={marker})"
+                            ) from error
                     transient = isinstance(error, (TimeoutError, PlaywrightTimeoutError))
                     transient = transient or any(marker in str(error) for marker in (
                         "NS_ERROR_ABORT", "NS_ERROR_NET_RESET", "ERR_CONNECTION_RESET",
@@ -809,7 +818,12 @@ class BasePublisherScraper:
                     ))
                     if attempt or not transient:
                         if isinstance(error, (TimeoutError, PlaywrightTimeoutError)):
-                            raise ArticleNavigationTimeout("Article navigation timed out") from error
+                            elapsed = round((time.monotonic() - navigation_started) * 1000)
+                            raise ArticleNavigationTimeout(
+                                f"Article navigation timed out (stage=navigation "
+                                f"attempt={attempt + 1} elapsed_ms={elapsed} "
+                                f"timeout_ms={navigation_timeout})"
+                            ) from error
                         raise ArticleNavigationError("Article main document did not load") from error
                     continue
                 check_rejected()
