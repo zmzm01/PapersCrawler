@@ -4,7 +4,7 @@
 
 ## 目标与边界
 
-2026-09-27 相关性口径：A 核心标准不变；B 要求明确服务既有核心任务的证据，
+相关性口径采用 2026-09-27 修订版。A 核心标准不变；B 要求明确服务既有核心任务的证据，
 仅有未来适配价值不构成 B。新增放宽范围统一最高为 C，且主贡献须与离子/质子加速机制、
 实验室等离子体及激光相互作用、束流/毛细管/应用或这些任务中的 AI 有具体联系。
 上述大方向不是整领域纳入清单。聚变最高 C，仅纳入有共享机制或诊断任务的研究；
@@ -17,7 +17,7 @@
 重评工具支持按初筛/终审发生日期选取全部类别的 `--judged-window` 模式，
 保留人工审核保护、原 cohort 冻结及逐篇新旧判断记录，用于规则调整后的周内完整重跑。
 
-PapersCrawler 自动追踪配置的学术期刊，经过元数据补全、Publisher 页面抓取、两阶段相关性判断、PDF/MinerU 解析和 LLM 总结后，生成日报并通过邮件或静态站点发布。
+PapersCrawler 自动追踪配置的学术期刊，经过元数据补全、Publisher 页面抓取、两阶段相关性判断、PDF/MinerU 解析和 LLM 总结后，生成周报并通过邮件或静态站点发布。
 
 - 研究范围由 `configs/keywords.yaml` 定义。
 - 全文获取依赖使用者已有的机构访问权限，不提供绕过付费墙的功能。
@@ -76,7 +76,7 @@ report-site/
 
 E2 按候选记录预热超时和 Accepted Paper 信号，并沿用 `fulltext_download_events.details_json` 保存最终尝试的诊断。预热监听器只在当前候选的文章页导航期间存在。候选级日志保留 DOI 与来源，子请求仅按域名和资源类型汇总。
 
-APS 的文章解析和 E2 复用结构化状态判断，只有文章状态列表的 `li.article-feature-tag` 完整文本为 `Accepted Paper` 才命中 HTML 信号。正式文章页也可能包含站点级 `Accepted Papers Filter Modal`。已有 `/accepted/` URL 信号独立判断。
+APS 文章页与 E2 都能识别论文状态标签和 `apsPageData.pageType=accepted_paper`。另有独立的 `/accepted/` 地址信号。忽略全站筛选弹窗。详见[待发表复查](#文章判定与样本)。
 
 只有 E3 正文终审成功且依据为 `fulltext` 的论文才具备入报资格。A/B 还须总结成功。启用日期后的 C 可以使用已有总结或原文摘要入报。
 
@@ -189,6 +189,8 @@ FormulaFixer 在校验和 LLM 修复之前先执行确定性的预包裹：保�
 
 ## 关键设计决策
 
+Crossref 期刊发现的回溯日期只在本轮所有查询和对应入库均成功后推进。首次失败时用 `retry_from` 保存查询起点，成功后以 `last_successful_run` 取代。RSS 和 Crossref 在同一次插入中写入论文与入库日期。E2 优先检查可复用的本地文件和下载配额，再读取候选地址或进行网络补查。实际预约仍在 SQLite 事务中进行。全文候选和论文 DOI 查询使用与 `LOWER(doi)` 匹配的索引。
+
 ### 1. 两阶段相关性判断
 
 E 只用标题和摘要做高召回筛选；A/B/C 和低置信 D 进入 E2/E3，E3 使用全文作最终判断，避免摘要降级入报。每次 E/E3 写入同时保存精确模型 ID。历史人工集中，E3 改变 14 篇时新增 10 个错误、修正 2 个错误，且 8 个 `C → A/B` 中有 7 个是假升级。因此 `relevance_escalation.transitions` 默认覆盖所有 A/B ↔ C/D 变化，并把 `C → A/B` 作为人工队列最高优先级。第二模型基于全文独立判定并覆盖主判结果，同时保存主判类别和复核模型；复核失败则保留失败状态等待重试，不接受未经复核的跨边界结果。该路由按类别变化触发，不按模型自报 confidence 触发。
@@ -203,6 +205,10 @@ E 只用标题和摘要做高召回筛选；A/B/C 和低置信 D 进入 E2/E3，
 Phase F/G 和预览报告复用有效分类。A/B 必须总结成功才入报。C 从配置的入库启用日期起，尚未入报时进入总结队列，属于邻近观察。Phase G 收录符合条件的 C，优先展示成功的全文总结，缺失时展示原文摘要。启用日期及入报状态限制历史 C 自动回灌。
 
 ### 2. CrossRef 摘要优先与延迟页面访问
+
+OpenAlex 响应 DOI 错配时在同一请求预算内退避重试，拒绝合并错配记录。Phase B 为历史错配单独查询前日及更早的失败行，每次按日期升序补查至多 50 篇，优先保留新任务名额。Phase C 分开记录文档提交前超时和提交后字段不全。明确的代理连接错误终止该出版社本轮访问。
+
+Nature 解析器优先读取 `citation_doi`，缺失时使用 `dc.identifier` 或旧拼写 `dc.Identifier`。解析得到的 DOI 继续由 Phase C 和 E2 与目标 DOI 核对。
 
 Publisher 页面不是相关性初筛的硬依赖。若 B 阶段已经成功写入有效 CrossRef 摘要，C 阶段默认
 跳过该论文的浏览器访问；E 直接使用摘要完成初筛。只有 E2 需要 PDF 且数据库没有 `pdf_url`
@@ -275,7 +281,7 @@ MinerU 上传后在输出目录原子保存 `.mineru-task.json`（`batch_id`、`
 
 运行指标新增 `failure_counts`（阶段到失败来源记录数）和 `error_samples[].source`。
 只统计本次写入且仍为 failed 的来源/阶段记录，数量不受示例截断影响；B 包含 CrossRef 与
-OpenAlex 的独立失败。OpenAlex 补全结果单独报告，不覆盖 CrossRef 原始状态，故已补全论文
+OpenAlex 的独立失败。OpenAlex 的状态、错误和日期通过同一 SQL 更新，使运行历史触发器读到当前错误。OpenAlex 补全结果单独报告，不覆盖 CrossRef 原始状态，故已补全论文
 仍可能对应 source-level partial。成功或 skipped 的说明不会再触发 partial。
 
 - Phase 级异常由 runner 收集并继续后续阶段。
@@ -328,7 +334,7 @@ Node 脚本先以唯一占位符保护 `\(...\)` 与 `\[...\]`，防止 Markdown
 `tools/convert_md_to_pdf.py` 是唯一用户入口。Prince 的免费版水印是可接受的已知展示限制；
 不可用且无人调用的 cloakbrowser/Chrome 实验性打印模块已移除。
 
-### 7. 配置与入口隔离
+### 8. 配置与入口隔离
 
 生产入口统一为 `tools/run_pipeline.py`：
 
@@ -337,6 +343,16 @@ Node 脚本先以唯一占位符保护 `\(...\)` 与 `\[...\]`，防止 Markdown
 - `--all`：全部阶段，忽略阶段开关。
 - `--phases A,B,...`：按需运行指定阶段。
 - 旧的 `src/main.py` 仅保留兼容用途；`tools/schedule_daily.py` 和 `tools/schedule_weekly.py` 已删除，生产调度统一使用 `tools/run_pipeline.py`。
+
+## 来源访问预算与运行历史
+
+Phase C 按路由与后端组合分配 60 秒，E2 补链接和下载分别分配 90 和 120 秒。主文档提交后按目标 DOI 与所需字段判就绪。生产 APS 走普通来源路由，独立节点池只用于诊断。`publisher_rate_limits` 以来源标识为主键，保存出版社、独立 PDF 来源以及 OpenAlex 的冷却。独立 PDF 来源以 `pdf:<host>` 表示。下载配额按 DOI 预约一次，各路由重试共享预约。
+
+`paper_fulltext_locations.openalex_oa_pdf` 保存同一 DOI 和 URL 的直接开放 PDF 证据，合并到已有候选时同步更新来源、版本及许可。自动下载开放版本时要求该证据及 `publishedVersion` 或 `acceptedVersion`。`fulltext_oa_negative_cache` 缓存有效负结果七天。`fulltext_download_events.details_json` 保存成功采用的版本与来源，PDF 落盘即保存成功结果。`papers.mineru_pdf_manual` 区分手动导入和普通本地复用。`browser_backend_events.request_count` 记录应用发起的顶层请求数。
+
+`pipeline_run_history` 每次运行一行，主键 `run_id`，完成时间建索引。关系字段保存模式、时间与状态，`phases_json` 与 `metrics_json` 保存阶段结果及结构化计数。采集通过运行数据库连接上的临时触发器观察实际写入，记录本次发现、最终论文结果与浏览器审计。阶段级异常只保存类型。CLI 和 WebUI 读取持久化历史，日志轮转不影响查询。
+
+访问决策依据 [HTTP Retry-After](https://datatracker.ietf.org/doc/html/rfc9110#section-10.2.3)、[Cloudflare 验证页标识](https://developers.cloudflare.com/cloudflare-challenges/challenge-types/challenge-pages/detect-response/)、[OpenAlex 开放版本字段](https://help.openalex.org/data/works/open-access/)和 [Crossref REST API 访问建议](https://www.crossref.org/documentation/retrieve-metadata/rest-api/access-and-authentication)。
 
 ## WebUI 架构
 
@@ -349,7 +365,7 @@ WebUI 使用 FastAPI + Jinja2，当前页面如下：
 | Report | `/report` | 只读报告查看和下载 |
 | Relevance Review | `/relevance-review` | 全文终审、随机待审跳转和摘要抽查 cohort |
 | Review Detail | `/relevance-review/{doi}` | 查看摘要/全文/LLM 结果并提交审核 |
-| Phase E2 失败 | `/e2-failures` | 查找全文失败、打开来源链接、补传或复用本地 PDF |
+| E2 失败与延期 | `/e2-failures` | 查找全文失败、打开来源链接、补传或复用本地 PDF |
 | 抓取错误 | `/source-errors` | 按阶段和 DOI 检索失败请求及响应证据 |
 
 WebUI 的表现层以中文为默认阅读语言，同时保留现有中英文切换。导航、页面标题、筛选控件和
@@ -362,7 +378,41 @@ WebUI 的表现层以中文为默认阅读语言，同时保留现有中英文�
 
 审核写入端点 `POST /api/relevance-reviews` 只接受固定决策值和长度受限的备注/审核人字段。全文终审结果进入 `relevance_reviews` 并可覆盖有效分类；摘要抽查结果进入隔离的 `relevance_audit_reviews`，只用于估计门禁漏检率。抽查 cohort 保存模型实际看到的标题、摘要及旧判断快照；同名注册必须具有完全相同的样本哈希和抽样参数。旧版 cohort 缺少输入快照时退回当前元数据并显示警告，不能据此直接估计历史漏检率。`uncertain` 以 schema 规定的小写形式保存。审核队列将触发过 `C → A/B` 独立复核的记录置于最高优先级；详情页展示初筛、全文主判、复核模型及复核前类别。队列也支持 Summary 时间（新到旧）排序，空 Summary 时间排在最后。
 
-E2 失败页查询当前失败及已回到待处理、仍保留失败原因的论文。对旧记录，用已知错误文本识别曾跳过的 Accepted Paper 或非研究条目。当前初筛仍符合 E2 条件的条目可通过 `POST /api/e2-failures/{paper_id}/pdf` 补传或复用本地 PDF，使用和流水线一致的 DOI 目录。端点只接受 `application/pdf`，限制请求体为 100 MiB，并检查文件签名。上传和自动下载均在目标目录先写完临时文件，再发布至 `paper.pdf`。上传提交前在事务中重检失败与筛选状态，文件完整落盘后提交 `pending` 状态和错误清理。已有有效 PDF 可用同一端点和 `reuse=true` 重新排队。
+### 文章判定与样本
+
+文章类型、发表进度、来源访问和研究相关性相互独立。页面异常保留重试资格，明确的栏目证据才触发类型排除。研究相关性仍由 E 和 E3 判断。各来源证据和反例见[期刊案例](publisher-cases.md)。
+
+| 操作 | `papers.article_filter` | 后续行为 |
+|---|---|---|
+| 未判定 | `NULL` | 允许自动判定 |
+| 保留研究、恢复处理 | `keep` | 尊重人工保留，仍须满足各阶段条件 |
+| 非研究 | 具体原因 | 排除出后续队列，保留论文和既有进度 |
+| 待正式发表 | `accepted` | 按 `accepted_until` 到期复查 |
+| 仅保存 HTML、建议或回放 | 不变 | 建议和样本追加记录，预览只读 |
+
+Phase C 的 replay 操作依据当前 DOI 关联最新样本，校验 SHA-256 后复用离线预览。样本哈希参与版本检查，预览不修改论文及历史判定。
+
+article_reviews 是追加写入的判定历史，保留 DOI、期刊、标题、出版社、操作、原因、备注、来源、原过滤状态、时间、页面栏目及 DOI 核验结果。article_review_html 按 SHA-256 去重保存 gzip BLOB，与判定记录用 html_sha256 关联。人工操作与队列状态在同一事务中提交。样本用于后续离线回放，不渲染页面脚本，不自动从单条意见推广规则。
+
+APS 解析器只读取嵌入脚本中 apsPageData 的 JSON，核对 content.id 并识别 pageType。article_filter=accepted 时，papers.accepted_until 记录七天后的 Unix 时间，Phase C 启动时释放到期记录。与非研究排除、出版社级冷却分别管理。
+
+papers.article_filter（TEXT）记录排除依据，NULL 表示未排除，keep 表示人工保留。article_type（TEXT）保存 RSS 或 Europe PMC 类型证据，article_checked（REAL）为类型查询的 Unix 时间。排除不删除 papers，也不改变原流程状态。旧版 skipped_dois 中已删除的历史论文无法通过此入口恢复。
+
+A-RSS 读取 Science 的 dc:type。B 根据标题和 Crossref update-to 的方向识别声明本身。C 在页面请求之前检查未初筛条目，Science 缺摘要时查询 Europe PMC，按完整 DOI 对齐。仅采用明确的非研究类型，未收录、泛称 Journal Article 和查询失败均保留。Letters 在不同期刊中含义不同，出版类型规则仅作用于 science，其他出版社使用标题和页面证据。人工保留高于后续自动类型判断。B/C、E/E2/E3、F 和自动报告的候选查询过滤排除项。
+
+WebUI 的 /phase-c 按当前失败和保留失败信息的 pending 行构建队列。重试复用单篇命令，离线 HTML 只进行字段预览。人工保存不解除出版社冷却。`POST /api/phase-c/{paper_id}/{action}` 支持 `preview`、`replay`、`save`、`retry`、`keep`、`exclude`、`restore`、`accepted` 和 `sample`。请求要求 `X-Paper-Version` 匹配当前记录。保存通过 BEGIN IMMEDIATE 重新读取后更新，保留未填写的字段，仅在有摘要时清除本篇失败信息。重试通过独立进程运行项目 CLI，使用 WebUI 所在库。单 WebUI 进程串行处理写入和重试，不与外部日跑共享锁。
+
+### 单篇重试与 E2 恢复
+
+单篇 Phase C 工具只处理指定失败或待处理 DOI，遵守冷却，跳过时保留论文。运行历史仅保存结构化错误分类与来源计数，排除原始异常。metrics_json 中 source_failures 按阶段和字段来源统计最终错误，phase_issues 记录操作诊断，pdf_deferrals 统计延期原因。三者不叠加计数。旧记录保留原汇总。
+
+浏览器后端和 PDF 请求传输方式分开记录。browser_backend_events.response_json 追加 transport、pdf_request_sent 与 article_preflight，不复制请求 URL。可通过 fulltext_download.browser_only_publishers 选择委托浏览器导航的出版社，默认空列表。验证、权限拒绝与限流仍终止后续尝试。
+
+C 和 E2 共用出版社冷却。日跑可在重置前按 E2 候选关联 publisher_rate_limits，等待一次窗口内最晚到期的出版社，随后照常检查实际冷却时间。E2 在已知 OA 候选不可用且出版社冷却时也补查独立来源，以 URL 去重。
+
+PDF 选择只在当前页面、当前论文有效。上传前校验文件对象与选择事件一致，刷新或成功后清空选择。文件签名不能证明 PDF 对应目标 DOI。
+
+E2 失败与延期页用 papers.mineru_defer_reason 保存最近延期原因，保留 pending 和历史错误。旧库无原因时，按当前出版社冷却推断待补传候选。手动排队或解析结束后清空标记。页面同时查询当前失败及已回到待处理、仍保留失败原因的论文。对旧记录，用已知错误文本识别曾跳过的 Accepted Paper 或非研究条目。当前初筛仍符合 E2 条件的条目可通过 `POST /api/e2-failures/{paper_id}/pdf` 补传或复用本地 PDF，使用和流水线一致的 DOI 目录。端点只接受 `application/pdf`，限制请求体为 100 MiB，并检查文件签名。上传和自动下载均在目标目录先写完临时文件，再发布至 `paper.pdf`。上传提交前在事务中重检失败或延期资格与筛选状态，文件完整落盘后提交 `pending` 状态和错误清理。已有有效 PDF 可用同一端点和 `reuse=true` 重新排队。
 
 安全边界：
 
@@ -377,7 +427,7 @@ E2 失败页查询当前失败及已回到待处理、仍保留失败原因的�
 
 ### WebUI 运行方式
 
-WebUI 是独立的 FastAPI 常驻进程，不负责启动流水线或浏览器抓取。开发/临时调试可以直接运行
+WebUI 是独立的 FastAPI 常驻进程。定时流水线由外部调度，人工单篇重试可启动独立的 Phase C 抓取进程。开发/临时调试可以直接运行
 uvicorn；生产或个人服务器部署使用 `deploy/systemd/paperscrawler-web.service` 的用户级
 systemd 服务。服务默认绑定 `127.0.0.1:8080`、单 worker、`LOG_LEVEL=INFO`，异常退出后自动重启；
 局域网或公网访问由反向代理提供 TLS、认证和访问控制。无头服务器的 `xvfb-run` 只属于包含
@@ -430,6 +480,12 @@ Astro 使用静态输出，不读取 SQLite、API 密钥或内部 WebUI 数据�
 根目录 gitignored 的 `.env`；脚本从固定项目路径加载后注入 Wrangler 进程，避免日常部署手动设置环境变量。
 CI 可直接提供同名 `CLOUDFLARE_*` 环境变量，不需要 `.env` 文件。
 
+### 发布说明（2026-11-01）
+
+公开站点以独立、版本管理的公告数据维护缺期说明。统一 `/notices/` 页面按期次排序；归档合并公告与报告，同日期以真实报告为主并提供说明入口。状态由人工维护，公告不计入报告数量，不修改报告归属。实现前确认采用文件编辑与统一说明页，不自动推断缺期。
+
+公告数据契约：reportDate、status（delayed/recovering/resolved）、updatedAt、summary、cause、impact、progress，以及可选 relatedReportId。构建验证真实日期、唯一期次、非空文字和站内关联 ID。静态归档以期次日期合并记录；已有对应 papers-YYYYMMDD 报告时隐藏占位卡并附说明链接。说明页优先链接显式关联报告，否则链接同日期报告。纯文本由 Astro 转义，日期按原日期字符串展示，无时区换日。导航与页脚提供统一入口；正常空期不自动生成公告。
+
 ## 部署与运维
 
 WebUI 使用 systemd 常驻，部署模板位于
@@ -477,23 +533,8 @@ SQLite 数据库、报告输出和其他运行时文件由 `.gitignore` 排除�
 
 ## 相关文档
 
+- [期刊栏目与来源故障案例](publisher-cases.md)
 - [`README.md`](../README.md)：项目首页和 Quick Start。
 - [`docs/usage.md`](usage.md)：完整使用手册。
 - [`docs/tasks.md`](tasks.md)：近期任务与当前上下文。
 - [`docs/archive/`](archive/)：历史设计、使用手册和完整任务流水账。
-
-## 来源访问预算与运行历史
-
-Phase C 按路由与后端组合分配 60 秒，E2 补链接和下载分别分配 90 和 120 秒。主文档提交后按目标 DOI 与所需字段判就绪。生产 APS 走普通来源路由，独立节点池只用于诊断。`publisher_rate_limits` 以来源标识为主键，保存出版社、独立 PDF 来源以及 OpenAlex 的冷却。独立 PDF 来源以 `pdf:<host>` 表示。下载配额按 DOI 预约一次，各路由重试共享预约。
-
-`paper_fulltext_locations.openalex_oa_pdf` 保存同一 DOI 和 URL 的直接开放 PDF 证据，合并到已有候选时同步更新来源、版本及许可。自动下载开放版本时要求该证据及 `publishedVersion` 或 `acceptedVersion`。`fulltext_oa_negative_cache` 缓存有效负结果七天。`fulltext_download_events.details_json` 保存成功采用的版本与来源，PDF 落盘即保存成功结果。`papers.mineru_pdf_manual` 区分手动导入和普通本地复用。`browser_backend_events.request_count` 记录应用发起的顶层请求数。
-
-`pipeline_run_history` 每次运行一行，主键 `run_id`，完成时间建索引。关系字段保存模式、时间与状态，`phases_json` 与 `metrics_json` 保存阶段结果及结构化计数。采集通过运行数据库连接上的临时触发器观察实际写入，记录本次发现、最终论文结果与浏览器审计。阶段级异常只保存类型。CLI 和 WebUI 读取持久化历史，日志轮转不影响查询。
-
-访问决策依据 [HTTP Retry-After](https://datatracker.ietf.org/doc/html/rfc9110#section-10.2.3)、[Cloudflare 验证页标识](https://developers.cloudflare.com/cloudflare-challenges/challenge-types/challenge-pages/detect-response/)、[OpenAlex 开放版本字段](https://help.openalex.org/data/works/open-access/)和 [Crossref REST API 访问建议](https://www.crossref.org/documentation/retrieve-metadata/rest-api/access-and-authentication)。
-
-### 发布说明（2026-11-01）
-
-公开站点以独立、版本管理的公告数据维护缺期说明。统一 `/notices/` 页面按期次排序；归档合并公告与报告，同日期以真实报告为主并提供说明入口。状态由人工维护，公告不计入报告数量，不修改报告归属。实现前确认采用文件编辑与统一说明页，不自动推断缺期。
-
-公告数据契约：reportDate、status（delayed/recovering/resolved）、updatedAt、summary、cause、impact、progress，以及可选 relatedReportId。构建验证真实日期、唯一期次、非空文字和站内关联 ID。静态归档以期次日期合并记录；已有对应 papers-YYYYMMDD 报告时隐藏占位卡并附说明链接。说明页优先链接显式关联报告，否则链接同日期报告。纯文本由 Astro 转义，日期按原日期字符串展示，无时区换日。导航与页脚提供统一入口；正常空期不自动生成公告。

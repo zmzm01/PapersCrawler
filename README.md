@@ -13,9 +13,9 @@
 公开报告支持手机折叠目录、搜索和分类筛选。
 
 ```text
-RSS / CrossRef → 元数据补全 → 页面爬取 → 标题/摘要初筛
-                                              ↓ (A/B/C + low-D)
-明确无关终止 ← 正文相关性终审 ← 限额 PDF 解析 → A/B/C 全文总结 → 报告 → 邮件
+RSS / Crossref → 元数据补全与文章类型筛选 → 标题和摘要初筛
+  A/B/C 或低置信度 D → PDF 与全文解析 → 正文终审 → 总结与周报
+  抓取或解析失败 → WebUI 复核、补录或重试
 ```
 
 ## 免责声明
@@ -26,46 +26,15 @@ RSS / CrossRef → 元数据补全 → 页面爬取 → 标题/摘要初筛
 本项目**不提供绕过期刊付费墙的功能**。论文全文（PDF）的获取依赖于使用者所在机构的
 网络订阅。爬虫行为请遵守目标网站的 `robots.txt` 和法律法规。
 
-页面抓取与 Cloudflare 绕过默认使用 [Camoufox](https://camoufox.com/)，
-并可在启动或单篇任务失败时自动回退到 cloakbrowser；切换后端前会关闭当前
-Playwright 会话，避免同步运行循环冲突。浏览器依赖版本已固定，升级时同步安装
-Camoufox 配对的浏览器构建并检查 Cloakbrowser 浏览器更新，详见[使用手册](docs/usage.md)。Phase C/E2
-应通过项目 `.venv` 和 `xvfb-run` 启动。
-特此致谢。
+页面抓取默认使用 [Camoufox](https://camoufox.com/)。机构访问权限、页面验证或限流可能影响自动下载。遇到问题时可使用浏览器核对原文，在 WebUI 中补录或上传已取得的 PDF。
 
 ## 特性
 
-- **速读优先的周报**：A/B/C 论文先展示核心发现与自适应速读要点，详解和相关性判断可按需查看。
-
-- **9 阶段流水线**（A-RSS/A-CR → B → C → E → E2 → E3 → F → G → H），SQLite 状态驱动，断点续跑
-- **多源元数据**：RSS Feed + CrossRef ISSN 查询，随后用 OpenAlex 按 DOI 补全缺失字段；CrossRef、OpenAlex 和 Publisher 页面均按非空字段合并，避免部分响应擦除已有作者、日期或 PDF 地址
-- **人工校准的两阶段 LLM 四级相关性分类**（A/B/C/D）：标题/摘要初筛后对候选做全文终审；可按类别变化触发独立模型复核，当前重点检查高风险 `C → A/B`，并持久化各阶段模型 ID；符合收录规则的 A/B/C 进入全文总结，C 作为邻近观察提供跨方向的阅读线索
-- **可审计的研究范围管理**：`keyword_catalog` 独立维护术语、别名和子域映射，不把单个关键词命中误当成相关性结论；附带覆盖审计和人工标注 benchmark 评分工具
-- **可审计的报告方法**：公开站点说明总结系统 Prompt 与论文输入方式；报告渲染会隐藏空字段并规范结构化字段之间的标点
-- **25 个期刊覆盖**：APS(9) / AIP(6) / Nature(4) / Science(2) / Optica(2) / Cambridge(1) / IOP(1)
-- **来源站点访问策略**：Phase C 按所需内容的就绪状态结束等待，遇到验证页和限流时按来源冷却。E2 支持有开放获取证据的正式版和作者终稿，Optica 的出版社页面和 PDF 使用来源专属路由。
-- **长期运行历史**：按次保存入库、初筛、终审、失败和回退统计，可在 Dashboard 或 [运行历史 CLI](docs/usage.md#长期运行历史) 查询。
-- **CLI + WebUI 双模式**：CLI 适合运行/调度，WebUI 提供适配桌面与移动端的监控、报告阅览、相关性人工审核、随机待审跳转和独立的旧摘要 D 类比例分层抽查
-- **Phase E2 人工补传**：在 WebUI 查看全文处理失败，打开论文来源手动下载 PDF，并上传至 MinerU 解析队列
-- **抓取错误记录**：在 WebUI 按阶段和 DOI 查看浏览器预热、文章页和 PDF 请求的失败证据
-- **连续审核体验**：人工审核支持整行进入、移动端卡片布局和保存快捷键，详情、返回、分页与随机跳转保留当前筛选上下文
-- **统一流水线入口**：日常、每周和全流程运行均通过 `tools/run_pipeline.py`
-- **可恢复解析与运行诊断**：MinerU 超时任务可续查。E2 记录导航超时的资源摘要及 Accepted Paper 判断依据。APS 通过论文状态标签识别预发表版本。
-- **本地 PDF 复用**：有效本地文件直接解析，无需启动浏览器；尚未发布 PDF 的论文单独计为跳过
-- **按日分文件日志**：运行日志按日期保存并自动清理旧文件，配套工具可直接统计 WARNING/ERROR；支持用 `PAPERSCRAWLER_LOG_DIR` 隔离测试日志，避免单文件持续膨胀
-- **IOP PDF 诊断**：只读检查已知 PDF 候选与验证码快照，可用隔离 Camoufox 验证访问并保存 PDF 与响应证据；兼容两套浏览器的原生 PDF 查看器，详见[使用手册](docs/usage.md#iop-pdf-诊断)
-- **结构化报告输出**：先生成版本化 JSON 快照，再渲染 Markdown；缺失项和 `未提供` 等占位字段不会出现在人读报告或公开站点，自动报告可导出到公开站点
-- **统一文本清洗与结构化总结**：解码出版社遗留的 HTML/XML 实体（如 `&#xD;`），修复 LLM JSON 伪转义和公式分隔符，并将新总结保存为 schema v4 JSON，提供一句话结论、速读要点和可选详解。公开报告封装为 schema v2，兼容历史总结
-- **可验证公式与印刷级 PDF**：FormulaFixer 先为裸公式添加数学模式包裹，再执行可配置的 KaTeX 校验与 LLM 修复；Markdown 可离线预渲染为静态 KaTeX HTML，再由 Prince 生成 PDF（免费版带水印）
-- **多协议 LLM 接入**：按角色支持 Chat Completions、OpenAI Responses 和 Anthropic Messages；可接入 Command Code、OpenCode Zen 等 OpenAI-compatible 网关及其模型，并兼容模型偶发的 Markdown/JSON 格式包装；FormulaFixer 使用独立模型和并发池
-- **公开报告导出**：`tools/export_public_reports.py` 将报告 sidecar 导出为静态站点可消费的 JSON
-- **发布说明**：缺期卡片链接到统一说明页，人工维护异常原因、恢复进展和后续报告入口
-- **历史周报重建**：`tools/rebuild_historical_reports.py` 可跨 `legacy/auto` 按相邻报告日期重建全部历史周报；累计首期仅保留 A/B，其余各期同时收录 C 类邻近观察
-- **公开报告站点**：`report-site/` 使用 Astro 静态构建并发布至 Cloudflare Pages，支持报告内搜索/分类过滤、移动端快捷目录、阅读进度、复制链接、静态 KaTeX 公式和公开 Markdown 下载；自动报告和公开历史归档可见，组内特别报告保持隔离
-- **可检查的静态公式渲染**：Markdown/KaTeX/Prince 脚本带 JSDoc 类型约束，可纳入 Astro 类型检查
-- **报告方法说明**：公开站点展示当前实际生效的论文总结 Prompt、处理流程和 Prompt 指纹；本地 `report_YYYYMMDD_explained.html` 继续保留历史兼容
-- **逐篇错误隔离**：单篇失败不影响同阶段其他论文
-- **ntfy 单条运行汇总**：自动运行结束时以紧凑的 Markdown 展示状态、阶段、相关性、总结和问题；最终失败项与诊断日志分开计数，错误示例使用代码块，通知失败不阻塞流水线
+- **持续追踪**。RSS 与 Crossref 双源发现，OpenAlex 补充元数据。覆盖 APS、AIP、Nature、Science、Optica、Cambridge 和 IOP。
+- **人工处理中心**。按 DOI 或出版社复核抓取失败，区分非研究栏目、已录用待发表和访问故障。记录判定依据，可选留存 HTML，更新规则后离线重放。
+- **全文与相关性**。按日控制下载配额，复用本地 PDF，支持失败和延期论文补传。初筛和全文终审分开，支持人工审核与历史重评。
+- **周报与发布**。生成带公式的结构化解读、Markdown 和静态报告站点，支持邮件、移动端速读和历史报告重建。
+- **运行诊断**。SQLite 记录各阶段状态。WebUI 可按来源查看失败、延期与恢复情况，定时任务可选 ntfy 汇总。
 
 ## 快速开始
 
@@ -95,7 +64,7 @@ xvfb-run -a .venv/bin/python tools/run_pipeline.py --all      # 无头服务器�
 
 `--all` 会强制执行 A-RSS/A-CR/B/C/E/E2/E3/F/G/H，即使配置中某阶段被 skip；流水线发生阶段错误时 CLI 返回非零退出码，便于 cron 监控。
 
-可选地在 `.env` 配置 ntfy topic/token，并在 `configs/settings.yaml` 开启最终汇总通知。每次自动运行只发送一条面向 ntfy Web App 优化的紧凑 Markdown 汇总，消息标题由 ntfy 的 `title` 展示，正文不重复标题，问题日志放在代码块中；不会发送开始、逐阶段或即时错误通知，也不会添加 Dashboard 或其他公网链接。
+如只需查看已有记录，可以直接启动 WebUI。完整流水线会访问外部服务，并可能触发已配置的邮件和通知。
 
 启动 Web UI（手动调试）：
 
@@ -103,23 +72,17 @@ xvfb-run -a .venv/bin/python tools/run_pipeline.py --all      # 无头服务器�
 LOG_LEVEL=INFO PYTHONPATH=src .venv/bin/python -m uvicorn src.web.app:app --host 127.0.0.1 --port 8080
 ```
 
-日常运行推荐使用 systemd 管理 WebUI，使其在后台常驻、开机启动并在异常退出后自动重启。
-完整配置见 [`deploy/systemd/paperscrawler-web.service`](deploy/systemd/paperscrawler-web.service)
-和 [`docs/usage.md`](docs/usage.md#systemd-管理-webui)。打开 http://localhost:8080 查看流水线状态、论文列表、已生成报告，并在“人工审核”页复核正文终审结果或抽查旧摘要筛选。
+上面的命令在 [localhost:8080](http://localhost:8080) 启动服务。已部署的实例请使用实际配置的地址。
 
 ## 文档
 
-流水线采用“标题+摘要初筛（E）→受持久化配额保护的 PDF/MinerU（E2）→正文相关性终审与高风险类别变化复核（E3）→总结（F）”流程。全文下载默认每日最多 3 篇、单一出版社最多 2 篇，实际下载失败会计入配额；尚未正式出版的 Accepted Paper 只记录状态，不占配额。
-
-研究范围分为自然语言领域定义和可审计的 `keyword_catalog` 两层：前者供 LLM 判断主贡献与语境，后者管理术语覆盖、别名和子域映射。相关性规则允许以核心方向为主体的高价值综述进入 A，并用“具体主贡献、已有定量验证、直接原理映射”三项证据识别 B 类可迁移方法。可用 `tools/keyword_audit.py` 检查配置、`tools/sample_relevance_audit.py` 从旧 D 分层抽样，并用 `tools/evaluate_relevance.py` 评估四分类准确率和 A/B 召回率。
-
-- **[`docs/usage.md`](docs/usage.md)** — 详细使用手册
-  （所有入口/工具/配置/工作流/故障排查）
-- **[`docs/design.md`](docs/design.md)** — 架构设计与关键决策
-- **[`docs/tasks.md`](docs/tasks.md)** — 变更流水账（关键决策与经验教训）
-- **`docs/doc-MinerU-Usage.md`** — MinerU API 参考
-- **`docs/doc-Data-Sources-Invest.md`** — 数据源调研
-- **`docs/doc-DeepSeek-ErrorCodes.md`** — DeepSeek 错误码
+| 需要做什么 | 从哪里开始 |
+|---|---|
+| 安装、配置、运行与故障排查 | [使用手册](docs/usage.md) |
+| 处理失败论文 | [Phase C 人工处理](docs/usage.md#phase-c-人工处理中心) · [PDF 补传](docs/usage.md#pdf-下载失败或需要手动导入) |
+| 判断期刊栏目或定位来源异常 | [期刊与来源案例](docs/publisher-cases.md) |
+| 理解流水线、数据模型与关键决策 | [架构设计](docs/design.md) |
+| 查看近期改动与验证记录 | [任务记录](docs/tasks.md) · [历史归档](docs/archive/) |
 
 ## 技术栈
 
@@ -133,32 +96,7 @@ LOG_LEVEL=INFO PYTHONPATH=src .venv/bin/python -m uvicorn src.web.app:app --host
 
 ## 部署
 
-WebUI 和论文流水线分开管理：WebUI 作为常驻服务交给 systemd，日常/每周流水线继续由
-cron 调度。WebUI 不启动浏览器抓取；无头服务器的 `xvfb-run` 只用于包含 Phase C 的流水线。
-
-推荐使用 [`deploy/systemd/paperscrawler-web.service`](deploy/systemd/paperscrawler-web.service)
-作为用户级 systemd 模板；具体安装和运维命令见 [`docs/usage.md`](docs/usage.md#systemd-管理-webui)。
-
-典型 cron 部署（`run_daily.sh` + `run_weekly.sh` 包装；两个包装脚本内部统一调用 `tools/run_pipeline.py`）：
-
-```cron
-# 每日 Phase A→F（发现 → LLM 总结）
-0 2 * * * /path/to/PapersCrawler/run_daily.sh
-
-# 每周日 20:00（Asia/Shanghai）Phase G→H + Cloudflare Pages 部署
-0 20 * * 7 /path/to/PapersCrawler/run_weekly.sh
-```
-
-包装脚本默认使用项目下的 `.venv/bin/python`；其他 Python 环境可通过
-`PAPERSCRAWLER_PYTHON=/path/to/env/bin/python` 覆盖。
-
-详见 [`docs/usage.md`](docs/usage.md#典型工作流)。
-
-公共仓库保留项目开发历史，但提交使用 GitHub 无回复邮箱；`.env`、运行数据库、报告数据和
-机器专属路径不纳入版本控制。
-
-报告站点由周任务自动构建并部署至 Cloudflare Pages。详见
-[`docs/usage.md`](docs/usage.md#公开-astro-报告站点)。
+WebUI 可用 [systemd 用户服务](deploy/systemd/paperscrawler-web.service) 常驻，日常抓取和每周发布由独立任务调度。参见 [WebUI 运维](docs/usage.md#systemd-管理-webui)、[CLI 与调度](docs/usage.md#cli-与调度)和[公开报告站点](docs/usage.md#公开-astro-报告站点)。
 
 ## 测试
 
@@ -174,5 +112,3 @@ bash tests/real/run_all.sh                            # T3 真实 API 集成测�
 ## License
 
 [MIT License](./LICENSE) © 2026 czm.
-
-APS 使用与普通来源相同的 Phase C 路由。独立 Mihomo 节点池可通过 [诊断工具](docs/usage.md#phase-c-节点池诊断) 检查。

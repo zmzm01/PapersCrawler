@@ -2,18 +2,15 @@
 
 > 本文面向实际使用者。架构细节见 [`docs/design.md`](design.md)，历史记录见 [`docs/archive/`](archive/)。
 
-2026-09-27 口径保留核心 A；B 要求明确服务既有核心任务的证据。
-新增放宽范围统一最高 C，须在判断说明中指出与离子/质子机制、实验室等离子体、
-激光相互作用、束流/毛细管/应用或这些任务的 AI 的具体联系。
-聚变最高 C，不整体纳入一般堆工程、材料、燃料循环与常规运行；外围实验技术同样须有具体联系。
-修改 `configs/prompts/relevance.yaml` 与 `configs/keywords.yaml` 后，新启动的流水线采用新规则；
-已运行进程须重启才能刷新缓存。历史判断和已发布报告不会自动重写；如需重评，使用下述工具和新的 journal，
-不要复用 20260921 的已完成 journal。旧合成验收集 `relevance_relaxed_20260921.jsonl` 仅代表旧口径。
-空间天体主题不作为新增邻近观察。已有结果需通过近期重评工具更新；修改配置本身不会重判历史论文。
-维护子域时，用 `b_requirements` 写明确支持核心任务的条件，`c_requirements` 写邻近纳入条件，
-`adjacent_examples` 仅列参考案例；旧文件不含新增字段仍可加载。
-在 `context_gates` 中，可进 C 的语境放 `conditional_contexts`，不要同时列入 `irrelevant_contexts`。
-综述与原创研究使用相同领域门槛；C 不要求提出新方法，但要有实质物理结果、测量或技术综合。
+## 常用入口
+
+| 当前问题 | 操作 |
+|---|---|
+| 想知道这一轮哪里失败 | [长期运行历史](#长期运行历史) → WebUI「抓取错误」(`/source-errors`) 按阶段、DOI 定位 |
+| 论文缺摘要，或栏目明显不对 | [Phase C 人工处理中心](#phase-c-人工处理中心) → [期刊判断案例](publisher-cases.md) |
+| 已经留了 HTML，想试新规则 | 人工补录 → 重新解析最近留存的 HTML → 核对预览 → 保存补录 |
+| PDF 失败或延期，有手动下载的文件 | [E2 补传与复用](#pdf-下载失败或需要手动导入) |
+| 需要重新评估研究相关性 | [近期重评与报告刷新](#近期相关性重评与报告刷新) |
 
 ## 目录
 
@@ -104,6 +101,10 @@ skip_phases:
 
 `--daily` 和 `--weekly` 遵守这些开关；`--all` 忽略它们。每阶段处理上限由 `pipeline.max_papers_per_phase` 控制，按整个阶段计算而不是按 Publisher 重置，0 表示不限制。
 
+### Crossref 发现回溯
+
+Phase A-CR 只在本轮已查询的全部期刊处理成功后更新 `data/state/last_run.json`。期刊返回零篇也算查询成功。部分失败时保留原有回溯起点，首次运行失败时记录本轮查询的起始日期。下次运行仍遵守 `crossref_lookback_days_max` 的上限。
+
 ### OpenAlex 元数据补全
 
 Phase B 对 CrossRef 请求失败，或标题、作者、日期、摘要任一关键字段缺失的 DOI 使用 OpenAlex singleton 查询。
@@ -124,6 +125,8 @@ CrossRef 的空字段不会覆盖 RSS 已有值；OpenAlex 同样只填补仍为
 服务器建议使用 `Asia/Shanghai` 时区。包装脚本已经设置项目目录、PYTHONPATH 和 cron 所需的 PATH，默认调用仓库内 `.venv/bin/python`；可用 `PAPERSCRAWLER_PYTHON=/path/to/python` 覆盖。
 
 ### 长期运行历史
+
+新运行的阶段诊断会记录发现失败的期刊、Crossref 与 OpenAlex 各自的错误分类、PDF 下载与 MinerU 解析的失败操作、延期原因、可选报告导出异常及邮件配置跳过原因。运行历史保留分类与计数，原始报错请按时间查当天日志。诊断和最终失败可能指向同一问题，不要相加。旧运行保留原汇总，可用 `tools/run_history.py --json` 查看已有字段。
 
 每天的明细日志用于定位问题。运行完成后，内部 Dashboard 的「运行历史」与本地 CLI 可按日期、模式查询长期汇总。Dashboard 默认显示最近 30 天，展开记录可查看各阶段耗时、分类和回退。CLI 示例如下。
 
@@ -212,7 +215,7 @@ LOG_LEVEL=INFO PYTHONPATH=src uvicorn src.web.app:app --host 127.0.0.1 --port 80
 ```
 
 上述命令适合临时调试。日常运行推荐使用 systemd，使 WebUI 脱离终端、开机启动并在异常退出后自动重启。
-WebUI 本身不启动浏览器或流水线，因此不需要 `xvfb-run`；无头服务器只有运行包含 Phase C 的流水线时才需要虚拟显示器。
+WebUI 服务本身无需虚拟显示器。单篇重试会启动独立抓取进程，无头服务器需安装 `xvfb-run`。查看记录、离线回放和补录不会触发联网重试。
 
 ### systemd 管理 WebUI
 
@@ -262,7 +265,7 @@ TLS、认证、限速和访问源限制。临时调试才可将 uvicorn 改为 `
 | `/` | 302 跳转到 Dashboard |
 | `/dashboard` | 阶段状态、统计卡片和 7 日趋势 |
 | `/papers` | 论文列表、有效 A/B 分类、已总结筛选、排序和分页 |
-| `/e2-failures` | Phase E2 失败清单、来源链接和手动 PDF 导入 |
+| `/e2-failures` | Phase E2 失败与延期清单、来源链接和手动 PDF 导入 |
 | `/source-errors` | 按阶段和 DOI 查看抓取错误与响应证据 |
 | `/report` | 查看和下载已有报告 |
 | `/relevance-review` | 全文终审与旧摘要筛选随机抽查队列 |
@@ -272,7 +275,7 @@ WebUI 默认以中文显示。左侧导航可切换 English；桌面端保持侧
 列表和审核队列会自动变为卡片布局。仪表盘中的流水线和近 7 日趋势会显示加载中、暂无数据或
 暂时无法读取等状态；这些提示只反映页面请求，不会改变流水线运行结果。
 
-在仪表盘「运行历史」旁点击「抓取错误」，可按 Phase C、E2 或完整 DOI 筛选失败请求。「E2 失败」页每篇论文的「抓取记录」会直接带入 E2 和该篇 DOI。若响应含有证据，页面会显示 HTTP 状态、最终域名、登录地址标记及 Cloudflare Challenge 与 Ray ID。旧事件和未取得响应的请求可能显示「没有响应证据」。向图书馆或出版社提供日志时，可使用页面显示的北京时间、DOI 和 Ray ID。
+在仪表盘「运行历史」旁点击「抓取错误」，可按 Phase C、E2 或完整 DOI 筛选失败请求。「E2 失败与延期」页每篇论文的「抓取记录」会直接带入 E2 和该篇 DOI。若响应含有证据，页面会显示 HTTP 状态、最终域名、登录地址标记及 Cloudflare Challenge 与 Ray ID。旧事件和未取得响应的请求可能显示「没有响应证据」。向图书馆或出版社提供日志时，可使用页面显示的北京时间、DOI 和 Ray ID。
 
 审核队列只显示 E3 已完成全文终审的论文：`llm_relevance_status=success` 且 `llm_relevance_basis=fulltext`。默认首先显示触发过 `C → A/B` 独立复核的记录，其后是未审核 B/中置信度、其他初筛/终审分歧和 A/中置信度记录。详情页展示初筛模型、全文主判模型、复核模型和复核前类别；旧记录无法可靠回填时显示 `—`。
 
@@ -313,6 +316,8 @@ vim configs/keywords.yaml
 Phase C 默认对所有 Publisher 生效：只要 CrossRef 已成功返回非空摘要，就跳过页面浏览器访问；
 摘要仍可直接供 Phase E 使用，需要 PDF 时再由 Phase E2 延迟访问页面补齐链接。若某个特殊
 Publisher 必须依赖页面元数据，可在对应 Scraper 类中关闭该能力。
+
+Nature 返回 HTTP 200 时，Phase C 仍会核对页面 DOI。解析器兼容 `citation_doi`、`dc.identifier` 和 `dc.Identifier`。
 
 E2 延迟访问时不会把 CrossRef/OpenAlex 返回的文章页或 DOI 页当作 PDF。若数据库没有
 `pdf_url`，默认交给对应 Publisher Scraper 解析页面下载链接；IOP 在 CrossRef/OpenAlex
@@ -364,19 +369,77 @@ Phase C 普通来源首试使用 Camoufox 和直连。启动或其他可回退�
 
 主文档提交后立即检查目标 DOI 和所需字段，缺字段时每约一秒复查。导航超时或连接中断可在同一预算内重试一次。明确 HTTP 429 时暂停该来源，兼容秒数和 HTTP 日期的 Retry-After，出版社响应缺少有效时间时默认一小时。等待时间跨运行保存。各阶段的预算独立，底层不可强制取消的调用与浏览器清理可能超出截止时间。
 
+### Phase C 人工处理中心
+
+从侧栏进入「Phase C 人工处理」（`/phase-c`），检索标题或 DOI，按出版社和冷却状态筛选。页面包含当前失败以及自动重置后仍有失败记录的论文。可打开出版社页面、DOI 或抓取记录。
+
+各来源判定依据见[期刊栏目与故障案例](publisher-cases.md)。Science 栏目优先核对文章页眉和期刊版链接，留样时请保留完整页面。Working Life 网络版的标题与 DOI 可能和期刊版不同。系统从注明刊载期次的 ePDF 链接核对期刊版 DOI。专刊导言可选「Introduction to Special Issue」。
+
+已留样的待处理论文，点击「人工补录」→「重新解析最近留存的 HTML」。系统离线检查本篇最新样本的哈希和 DOI，预览摘要、PDF 链接。核对后点击「保存补录」才会写入，预览不改变判定或重复存档。
+
+在论文卡片上点「标为非研究」「保留研究」或「待正式发表」，填写原因后点「确认并记录」。从处理中心进入「判定记录」（`/phase-c/reviews`）。可按标题、DOI、原因、备注、页面栏目和操作筛选。栏目建议仅供确认，不改变队列。人工判定、来源识别与用户建议分开记录。过去未记录的判定原因和原始 HTML 不会自动补齐。
+
+- 点击「标为非研究」「保留研究」「待正式发表」或「恢复处理」，选择原因，可填写页面依据和备注（最多 2000 字）。选择其他类型时需补充说明。确认前不会提交。
+- 仅留样时，在「待处理」点击「仅保存 HTML」，选择「DOI 无法解析」「摘要无法解析」等原因，选择文件并确认记录。论文状态不变，可继续补录。
+- 可直接在判定弹窗附加 UTF-8 HTML（最多 10 MiB），无需先成功提取摘要。即使提交的是非研究栏目，也能留存完整页面。若 DOI 缺失，请手工核对后勾选确认。明确错篇或识别为验证页时拒收。已排除和待发表的论文还可单独补充 HTML 样本。
+- 原始文件可能含账户信息，请先检查文件。原文以 gzip 压缩存入本机 SQLite 数据库，数据库备份也包含这些样本。WebUI 仅展示记录及哈希前缀，不提供原文访问。恢复处理不会删除历史样本。
+- Accepted Paper 表示已录用但尚未确认正式发表。仅有摘要或暂缺 PDF 不足以判断。系统匹配 APS 的 accepted_paper 标记、明确的页面标签或 accepted 链接后放入「待正式发表」。暂缓七天，到期后由下次 Phase C 重新检查，仍遵守出版社冷却。可在正式发表后手动恢复。
+- 对 Science 使用明确的 Working Life、Careers Working Life、Policy Forum、Research Highlights 等栏目标签。没有明确栏目证据的页面仍可能需要人工判断。单条人工意见不会直接扩展成全刊规则。
+
+「待处理」列出失败论文。「待判定」是其中缺少明确研究类型证据的 Science 条目，可能含研究论文，仍按原调度处理。查看 DOI 和出版社页面，按需选择「保留研究」或「标为非研究」。后者将记录移入「已排除」并停止后续自动处理。这里会显示排除依据，点击「恢复处理」可按原进度继续。人工保留会阻止同一条目被类型规则再次排除。若恢复的是抓取前就被筛掉的记录，它会回到原流水线队列，不一定出现在失败列表。冷却与待判定可以重叠。
+
+在 configs/settings.yaml 的 pipeline 下配置文章类型筛选。
+
+- prefetch_non_research 控制前置标题、Science RSS、Crossref 通知和外部类型检查。postfetch_non_research 控制抓到页面后的标题检查。non_research_keywords 补充标题前缀。普通 Response to 可能描述物理响应，默认仅在后接冒号或引号时识别为答复。
+- science_type_lookup 默认开启。缺摘要且无明确 RSS 研究类型的 Science 条目按公开 DOI 查询 [Europe PMC](https://europepmc.org/RestfulWebService)，每批 25 篇、每轮最多 100 篇。结果缓存七天，查询异常时保留原流程。设为 false 可关闭外部类型查询，已有排除记录仍可手动恢复。不要把 Letter 配成全局排除前缀，PRL 和 APL 也刊登研究短文。
+
+#### 单篇操作与并发更新
+
+- 「单篇重试」调用下方 CLI，按出版社与论文较晚的冷却时间恢复。无 DISPLAY 时自动使用已安装的 xvfb-run。请求执行期间请保持页面打开，并与日跑错开。失败后刷新查看新记录。
+- 「人工补录」允许冷却期间操作。在个人浏览器中保存完整文章网页，选择 UTF-8 HTML（最多 10 MiB）。系统离线解析并核验 DOI，预填摘要和该出版社的 HTTPS PDF 地址。预览时不入库。确认保存时默认一并留存预览文件，可取消勾选。若找不到匹配 DOI，可手动核对后填写。
+- 点击「保存补录」才会写入。空字段保留旧值。没有摘要时单独保存 PDF 地址不会移出队列。有摘要时标记 Phase C 成功，清除本篇旧失败状态，保留历史抓取事件和出版社冷却。新填摘要来源为 manual。后续阶段按原调度处理，已完成的分析不会重新运行。
+- 出现记录已更新时，先复制未保存的文字，再刷新核对。处理中心与现有 WebUI 共用访问控制，建议仅在受信任网络使用。
+
+### Phase C 单篇重试
+
+在项目根目录运行。第一条命令只检查状态，第二条命令实际重试。无图形界面时使用 xvfb-run。
+
+```bash
+.venv/bin/python tools/retry_phase_c.py 10.1364/oe.621978
+xvfb-run -a .venv/bin/python tools/retry_phase_c.py 10.1364/oe.621978 --run
+```
+
+仅处理启用出版社的 pending 或 failed 论文。等待出版社和论文冷却均结束后才可执行。工具不批量重置状态，不删除跳过的论文，不运行其他阶段。网络尝试写入抓取记录。与日跑错开执行，避免同时占用浏览器配置目录。
+
+### OpenAlex 和文章页面异常
+
+OpenAlex 日志中出现 different DOI 时，可按 requested、observed、work 和 attempt 核对每次错配。重试次数受 max_attempts 限制。Phase C 的 navigation 表示等待主文档，fields 表示等待文章字段。
+
+当次重试耗尽后，后续日期的 Phase B 每次最多补查 50 条仍错配的记录，并遵守阶段剩余篇数上限。无需重新抓取 Crossref。抓取错误页将浏览器明确报告的代理连接失败单独列出。出现该错误时，Phase C 停止本轮对该出版社的后续访问。普通导航超时仍按超时处理，可根据日志中的路由、尝试次数和耗时检查出口状态。
+
 ### PDF 下载失败或需要手动导入
 
-E2 依次尝试本地 PDF、已知开放正式版、已有的出版社 PDF 链接，再尝试作者终稿或按需补查 OpenAlex。需要发现新的出版社链接时才访问文章页。OpenAlex 返回 404 或有效响应里没有合格候选时缓存七天，临时网络失败可在后续尝试。预印本、版本未知及开放落地页可在「E2 失败」的「开放获取候选」中人工核对。
+查看「抓取错误」中的操作和传输方式。文章页补链接失败时还未下载 PDF。浏览器后端表示该次任务的运行环境；`requests_direct` 表示 Python HTTP 请求，`browser_context_direct` 表示浏览器上下文请求，`publisher_browser_direct` 表示浏览器导航。后缀 `_proxy` 表示使用显式代理。历史事件可能缺少这些字段。
 
-1. 打开 WebUI 侧栏的「E2 失败」，按标题或 DOI 搜索。列表显示失败原因、最近记录时间，以及自动重试后仍留有失败原因的论文。
-2. 通过 DOI、出版社页面或已记录的 PDF 链接在浏览器中下载。选中文件并点击「上传 PDF」，单篇上限为 100 MiB。已有有效本地 PDF 时，可直接点击「重试解析」。
-3. 看到「已加入队列」后，由下次 E2 调度处理，也可手动运行下方的流水线命令。已排队条目在刷新后移出失败清单，若解析再次失败，会重新显示。
+如需对比校园网的浏览器下载，在 `configs/settings.yaml` 已有的 `fulltext_download` 下添加 `browser_only_publishers: [aip]`。省略或设为 `[]` 时使用原下载顺序。此选项仅改变 E2 已有出版社 PDF 链接的请求方式，使用项目自有浏览器配置目录，不读取个人浏览器数据。独立 OA 下载及文章页发现流程不变。遇到 Challenge 停止请求并按原策略冷却，可以在「E2 失败与延期」补传。
+
+`configs/settings.yaml` 中的 `fulltext_download.daily_cooldown_wait_seconds` 控制 `--daily` 启动前的等待上限，示例为 900 秒，最大 3600 秒，未设置或设为 0 时关闭。若初筛合格的待下载论文所在出版社即将在窗口内恢复，整次日跑会在重置前等待至窗口内最晚的到期时间。更远的冷却不会延长等待。禁用 E2、缺少 MinerU 令牌、强制重试 Bot 或干跑时不等待。按阶段运行也不等待。
+
+E2 在出版社冷却时仍可补查 OpenAlex 中独立存储库的正式版或作者终稿，遵守下载配额和来源冷却。遇到 HTTP 429 时，首篇论文也会记录限流延期原因。
+
+E2 依次尝试本地 PDF、已知开放正式版、已有的出版社 PDF 链接，再尝试作者终稿或按需补查 OpenAlex。需要发现新的出版社链接时才访问文章页。OpenAlex 返回 404 或有效响应里没有合格候选时缓存七天，临时网络失败可在后续尝试。预印本、版本未知及开放落地页可在「E2 失败与延期」的「开放获取候选」中人工核对。
+
+下载配额已满或同一 DOI 当天已预约时，E2 会延后网络查询。本地 PDF 仍可复用，实际下载前会在事务内重新核对配额。
+
+1. 打开 WebUI 侧栏的「E2 失败与延期」，按标题或 DOI 搜索。延期论文可直接补传，无需等冷却或配额恢复。旧数据根据当前出版社冷却提示待下载状态。列表显示失败原因、最近记录时间，以及自动重试后仍留有失败原因的论文。
+2. 通过 DOI、出版社页面或已记录的 PDF 链接在浏览器中下载。上传成功后会显示文件名并清空选择，刷新或返回页面后需重新选取。选中文件并点击「上传 PDF」，单篇上限为 100 MiB。已有有效本地 PDF 时，可直接点击「重试解析」。
+3. 看到「已加入队列」后，由下次 E2 调度处理，也可手动运行下方的流水线命令。已排队条目在刷新后移出清单，若解析再次失败，会重新显示。
 
 标为「未满足当前 E2 初筛条件」的论文仍可查看来源和历史错误。经反向代理访问时，如果大文件得到 HTTP 413，可检查代理的请求体限制，例如 Nginx 的 `client_max_body_size`。
 
 查找带 DOI 的 `Phase E2 PDF preflight` 日志。预热超时会报告主文档状态、响应耗时、页面就绪状态和等待阶段，并按域名及资源类型分别汇总最多 10 组未完成和失败的请求。Accepted Paper 跳过记录会注明触发判断的字段、原始候选、选中的 PDF 地址和是否发起过 PDF 请求。已预约的下载将同一诊断写入下载审计的 `details_json.preflight`。诊断 URL 去除凭据、查询参数和片段。
 
-APS 的 `html_marker` 指论文自身的 Accepted Paper 状态标签。正式文章页里的 Accepted Papers 筛选弹窗不参与该判断。若随后收到 403，按下载响应排查站点验证或机构访问权限。
+APS 的 `html_marker` 识别论文自身的 Accepted Paper 状态标签和 apsPageData 中的 accepted_paper 标记。正式文章页里的 Accepted Papers 筛选弹窗不参与该判断。若随后收到 403，按下载响应排查站点验证或机构访问权限。
 
 MinerU 上传成功后会在论文输出目录保存 `.mineru-task.json`，仅包含 `batch_id`、
 PDF SHA-256 和文件名，不保存 Token 或签名下载链接。轮询超时、网络故障或 ZIP 下载失败后，
@@ -395,7 +458,7 @@ E2 汇总的 skipped 包括确认尚未发布 PDF 和确定的非研究页面，
 .venv/bin/python tools/run_pipeline.py --phases E2,E3,F
 ```
 
-导入工具会先校验并复制 PDF，再将对应 DOI 的 `mineru_parse_status` 设为 `pending`、清空旧错误和日期，并立即提交事务；正常输出应包含 `数据库状态已更新 ... 影响行数=1`。导入的 PDF 会被 E2 校验并直接复用，即使数据库中的 `pdf_url` 为空也不再触发下载失败；只有没有合法本地 PDF 时才要求网络 PDF URL。E2 的页面解析和 PDF 下载失败会在 `data/raw/page/error/` 留下 best-effort HTML 快照，便于查看登录页、验证码页或出版社错误页。
+导入工具校验 PDF 并按不区分大小写的 DOI 检查论文是否已入库。未入库时退出码为 3。导入时将完整文件原子发布到数据库中 DOI 对应的目录，再提交 `pending` 状态并清空旧错误和日期。正常输出应包含 `数据库状态已更新 ... 影响行数=1`。导入的 PDF 会被 E2 校验并直接复用，即使数据库的 `pdf_url` 为空也能解析。E2 的页面解析和 PDF 下载失败会在 `data/raw/page/error/` 留下可用的 HTML 快照，便于查看登录页、验证码页或出版社错误页。
 Optica 的摘要和 PDF 页面通常需要配置专属地区路由；在 `source_access.routes.optica` 设置后，Phase C 与 E2 的延迟页面解析、PDF 下载会共用该路由。出版社 PDF 下载和独立开放来源共享同一 DOI 的预约，后续 MinerU 解析结果单独记录。明确验证页或拒绝访问时停止该来源，仍可使用允许访问的独立开放来源。出版社尚未发布且没有独立开放 PDF 时记为跳过。
 MinerU 返回的 ZIP 会在解压前检查路径、符号链接、成员数量以及压缩/解压体积；超限或异常
 归档会作为该论文的解析失败记录，不会写出到论文输出目录之外。
@@ -500,6 +563,19 @@ source_access:
 ```
 
 ## 关键词管理与效果评估
+
+当前口径保留核心 A；B 要求明确服务既有核心任务的证据。
+新增放宽范围统一最高 C，须在判断说明中指出与离子/质子机制、实验室等离子体、
+激光相互作用、束流/毛细管/应用或这些任务的 AI 的具体联系。
+聚变最高 C，不整体纳入一般堆工程、材料、燃料循环与常规运行；外围实验技术同样须有具体联系。
+修改 `configs/prompts/relevance.yaml` 与 `configs/keywords.yaml` 后，新启动的流水线采用新规则；
+已运行进程须重启才能刷新缓存。历史判断和已发布报告不会自动重写；如需重评，使用下述工具和新的 journal，
+不要复用 20260921 的已完成 journal。旧合成验收集 `relevance_relaxed_20260921.jsonl` 仅代表旧口径。
+空间天体主题不作为新增邻近观察。已有结果需通过近期重评工具更新；修改配置本身不会重判历史论文。
+维护子域时，用 `b_requirements` 写明确支持核心任务的条件，`c_requirements` 写邻近纳入条件，
+`adjacent_examples` 仅列参考案例；旧文件不含新增字段仍可加载。
+在 `context_gates` 中，可进 C 的语境放 `conditional_contexts`，不要同时列入 `irrelevant_contexts`。
+综述与原创研究使用相同领域门槛；C 不要求提出新方法，但要有实质物理结果、测量或技术综合。
 
 `configs/keywords.yaml` 将研究范围拆成四层：`context_gates` 做多义词语境消歧，
 `irrelevant_fields` 做主题级排除，`scope_definition` 描述领域化分类，
@@ -774,6 +850,18 @@ recipients:
 包装脚本默认调用仓库中的 `.venv/bin/python`，其他 conda/venv 环境可设置
 `PAPERSCRAWLER_PYTHON=/path/to/env/bin/python`；daily 脚本检测到 `xvfb-run` 时会自动使用它。
 
+### Phase C 节点池诊断
+
+APS 的生产运行采用普通来源路由。保留独立 Mihomo 诊断，默认读取 `/etc/mihomo/providers/MESL.yaml`，可用 `source_access.phase_c_pool` 配置诊断参数。旧的 `enabled` 不控制流水线。诊断不写论文数据库或发送 ntfy。
+
+```bash
+.venv/bin/python tools/phase_c_pool.py check
+.venv/bin/python tools/phase_c_pool.py status
+xvfb-run -a .venv/bin/python tools/phase_c_pool.py diagnose --max-nodes 3 --doi 10.1103/w3dc-58pw
+```
+
+`status` 读取历史节点状态，`diagnose` 支持 1–3 篇 APS 论文，报告写入 `data/phase_c_pool/diagnostics/`。原有状态和浏览器审计继续可读。
+
 ### IOP PDF 诊断
 
 `tools/diagnose_iop.py` 默认只读检查 1–3 个 IOP DOI 的数据库候选与历史错误快照，
@@ -968,6 +1056,27 @@ Token 仅授予目标账户的 **Cloudflare Pages 编辑**权限。`.env` 已被
 `CLOUDFLARE_ACCOUNT_ID`、`CLOUDFLARE_API_TOKEN`、`CLOUDFLARE_PAGES_PROJECT`，不需要 `.env` 文件。
 
 `--branch NAME` 用于上传 Cloudflare Pages 预览分支，未指定时上传生产部署。该命令不会操作 GitHub Pages 或 `gh-pages`。
+
+### 人工维护发布说明
+
+公开站点的发布说明通过 `report-site/src/data/publication-notices.json` 维护，修改后重新构建发布。状态及后续报告链接均由维护者核实后更新，不从日志自动推断。
+
+公告文件为 JSON 数组，每个期次最多一条。必填字段：
+
+| 字段 | 内容 |
+|------|------|
+| `reportDate` | 受影响周报日期，`YYYY-MM-DD` |
+| `status` | `delayed` 发布延迟、`recovering` 恢复处理中、`resolved` 已恢复 |
+| `updatedAt` | 人工核实后的更新日期，`YYYY-MM-DD` |
+| `summary` | 归档卡片与说明页的简述 |
+| `cause` / `impact` / `progress` | 原因、影响和处理进展，均为普通文本 |
+| `relatedReportId` | 可选，已经存在的公开报告 ID，例如 `papers-20261101` |
+
+1. 新增或修改公告，更新状态、进展与 `updatedAt`。公开说明使用经核实的文字，不粘贴凭证或原始日志。
+2. 补发或合并到后续报告后，将状态改为 `resolved`，并填写已存在的关联报告 ID。未指定关联 ID 时，页面自动寻找同日期报告。
+3. 在 `report-site/` 运行 `npm run check` 和 `npm run build`，本地预览 `/notices/` 和归档卡片；随后使用现有部署命令发布。
+
+公告按期次日期倒序展示，固定链接为 `/notices/#notice-YYYYMMDD`。同日期已有真实报告时，仅保留报告卡片并附说明链接；历史公告仍保留。公告不增加报告数量，空数组显示“暂无发布异常说明”。重复期次、无效日期、非法状态、空必填文字及不存在的关联报告会使构建失败。公告文件独立于生成报告目录，不会被报告导出覆盖。公告状态不会随补跑自动改变，维护者需在核实后更新。
 
 ### 公开仓库隐私检查
 
@@ -1222,40 +1331,10 @@ journalctl --user -u paperscrawler-web.service -n 100 --no-pager
 
 ## 相关文档
 
+- [期刊栏目与来源故障案例](publisher-cases.md)
+- [MinerU 参考](doc-MinerU-Usage.md) · [数据源调研](doc-Data-Sources-Invest.md) · [DeepSeek 错误码](doc-DeepSeek-ErrorCodes.md)
+
 - [`README.md`](../README.md)
 - [`docs/design.md`](design.md)
 - [`docs/tasks.md`](tasks.md)
 - [`docs/archive/`](archive/)
-
-## Phase C 节点池诊断
-
-APS 的生产运行采用普通来源路由。保留独立 Mihomo 诊断，默认读取 `/etc/mihomo/providers/MESL.yaml`，可用 `source_access.phase_c_pool` 配置诊断参数。旧的 `enabled` 不控制流水线。诊断不写论文数据库或发送 ntfy。
-
-```bash
-.venv/bin/python tools/phase_c_pool.py check
-.venv/bin/python tools/phase_c_pool.py status
-xvfb-run -a .venv/bin/python tools/phase_c_pool.py diagnose --max-nodes 3 --doi 10.1103/w3dc-58pw
-```
-
-`status` 读取历史节点状态，`diagnose` 支持 1–3 篇 APS 论文，报告写入 `data/phase_c_pool/diagnostics/`。原有状态和浏览器审计继续可读。
-
-### 人工维护发布说明
-
-公开站点的发布说明通过 `report-site/src/data/publication-notices.json` 维护，修改后重新构建发布。状态及后续报告链接均由维护者核实后更新，不从日志自动推断。
-
-公告文件为 JSON 数组，每个期次最多一条。必填字段：
-
-| 字段 | 内容 |
-|------|------|
-| `reportDate` | 受影响周报日期，`YYYY-MM-DD` |
-| `status` | `delayed` 发布延迟、`recovering` 恢复处理中、`resolved` 已恢复 |
-| `updatedAt` | 人工核实后的更新日期，`YYYY-MM-DD` |
-| `summary` | 归档卡片与说明页的简述 |
-| `cause` / `impact` / `progress` | 原因、影响和处理进展，均为普通文本 |
-| `relatedReportId` | 可选，已经存在的公开报告 ID，例如 `papers-20261101` |
-
-1. 新增或修改公告，更新状态、进展与 `updatedAt`。公开说明使用经核实的文字，不粘贴凭证或原始日志。
-2. 补发或合并到后续报告后，将状态改为 `resolved`，并填写已存在的关联报告 ID。未指定关联 ID 时，页面自动寻找同日期报告。
-3. 在 `report-site/` 运行 `npm run check` 和 `npm run build`，本地预览 `/notices/` 和归档卡片；随后使用现有部署命令发布。
-
-公告按期次日期倒序展示，固定链接为 `/notices/#notice-YYYYMMDD`。同日期已有真实报告时，仅保留报告卡片并附说明链接；历史公告仍保留。公告不增加报告数量，空数组显示“暂无发布异常说明”。重复期次、无效日期、非法状态、空必填文字及不存在的关联报告会使构建失败。公告文件独立于生成报告目录，不会被报告导出覆盖。公告状态不会随补跑自动改变，维护者需在核实后更新。
