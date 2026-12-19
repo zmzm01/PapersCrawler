@@ -11,6 +11,7 @@ from io import BytesIO
 from urllib.parse import urlsplit
 
 from common import format_error_for_record
+from pipeline.base import _page_response
 from pipeline.run_history import record_phase_issue
 from config import BROWSER_SESSION_DIR, CFG, MINERU_OUTPUT_DIR
 from db.database import FetchStatus
@@ -218,7 +219,7 @@ def _save_e2_error_html(downloader, url, doi, operation):
     if not callable(saver):
         return False
     try:
-        return bool(saver(url, f"phaseE2_{operation}_{doi}"))
+        return bool(saver(url.split("?")[0].split("#")[0], f"phaseE2_{operation}_{doi}"))
     except Exception as error:
         logger.warning("Could not save E2 HTML snapshot [%s]: %s", doi, error)
         return False
@@ -266,19 +267,19 @@ def _resolve_pdf(db, browser, publisher, paper, route):
         _record_attempt(
             db, publisher, doi, route, "lazy_page_fetch" if scraper else "launch", started, error,
             request_count=getattr(scraper, "source_request_count", 0),
-            response=getattr(scraper, "last_page_diagnostics", {}).get("response"),
+            response=_page_response(scraper),
         )
+        if scraper is not None and not isinstance(error, NonResearchPageError):
+            _save_e2_error_html(scraper, page_url, doi, "lazy_page_fetch")
         if isinstance(error, (SourceRateLimited, SourceAccessDenied, PublisherBotBlock,
                               AcceptedPaperError, NonResearchPageError)):
             raise
         logger.warning("Lazy fetch failed [%s]: %s", doi, error)
-        if browser.scraper is not None:
-            _save_e2_error_html(browser.scraper, page_url, doi, "lazy_page_fetch")
         raise
     _record_attempt(
         db, publisher, doi, route, "lazy_page_fetch", started,
         request_count=scraper.source_request_count,
-        response=getattr(scraper, "last_page_diagnostics", {}).get("response"),
+        response=_page_response(scraper),
     )
     paper["pdf_url"] = parsed.pdf_url
     return {"url": parsed.pdf_url, "source": "publisher"}
@@ -328,10 +329,11 @@ def _download_candidates(db, browser, publisher, paper, route, candidates):
                     raise RuntimeError("Invalid PDF content")
             except Exception as error:
                 error.pdf_attempt_diagnostics = attempt_diagnostics
+                if not isinstance(error, NonResearchPageError):
+                    _save_e2_error_html(scraper, url, doi, "pdf_download")
                 if _stops_publisher_retry(error):
                     raise
                 last_error = error
-                _save_e2_error_html(scraper, url, doi, "pdf_download")
             else:
                 _record_attempt(
                     db, publisher, doi, route, operation, started,
@@ -774,7 +776,7 @@ def _process_group(db, parser, publisher, group, browser, routes, has_parse, cou
             else:
                 record_phase_issue(db, "E2", operation, error)
                 logger.warning("%s failed [%s]: %s", operation, doi, error)
-            db.update_mineru_error(doi, message, status, timestamp)
+            db.update_mineru_error(doi, message, status, timestamp, f"{operation} · {failure_kind}")
             counts[status] += 1
             if operation == "PDF download":
                 _record_download_result(db, status)

@@ -1159,3 +1159,21 @@ input:focus-visible, textarea:focus-visible {
 .pc-dialog .pc-buttons { margin-top:1.2rem; }
 .pc-dialog .pc-checkbox { font-size:.83rem; }
 .pc-center .pc-tabs { flex-wrap:wrap; row-gap:0; }
+
+.source-quality section {
+  padding: 1rem;
+  margin-block: 1rem;
+  border: 1px solid #8899aa55;
+  border-radius: 12px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.source-quality p { font-size: .9rem; line-height: 1.65; }
+.source-quality time { font-variant-numeric: tabular-nums; }
+.quality-counts { display: flex; gap: .75rem; flex-wrap: wrap; }
+.quality-counts div { padding: .6rem 1rem; background: #528ed014; border-radius: 8px; }
+.quality-counts strong { font-size: 1.25rem; }
+.quality-scroll { overflow-x: auto; }
+.quality-scroll table { width: 100%; border-collapse: collapse; white-space: nowrap; }
+.quality-scroll :is(td,th) { text-align: left; padding: .65rem; border-bottom: 1px solid #8899aa44; font-size: .86rem; }
+.quality-scroll th { background: #528ed014; }

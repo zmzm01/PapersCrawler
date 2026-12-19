@@ -28,11 +28,26 @@ SCRAPER_MAP = {
 }
 
 
+def _page_response(scraper):
+    details = getattr(scraper, "last_page_diagnostics", None)
+    if not isinstance(details, dict):
+        return None
+    response = dict(details.get("response") or {})
+    if details.get("transport"):
+        response["transport"] = details["transport"]
+    return response or None
+
+
 def record_browser_event(db, *args, **kwargs):
     """Record browser telemetry without affecting pipeline execution."""
     recorder = getattr(db, "record_browser_backend_event", None)
     if recorder:
         try:
+            phase = args[0] if args else kwargs.get("phase")
+            if phase == "C":
+                kwargs["delay_range"] = f"{CFG.PUBLISHER_PAGE_DELAY_MIN}–{CFG.PUBLISHER_PAGE_DELAY_MAX}s"
+            elif phase == "E2":
+                kwargs["delay_range"] = f"{CFG.FULLTEXT_DOWNLOAD_DELAY_MIN}–{CFG.FULLTEXT_DOWNLOAD_DELAY_MAX}s"
             recorder(*args, **kwargs)
         except Exception as error:
             logger.warning("Could not record browser backend event: %s", error)

@@ -47,9 +47,21 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 from enum import Enum
+from functools import lru_cache
+from importlib import metadata
 
 from common import clean_extracted_text
 from article_evidence import _record
+
+
+@lru_cache(maxsize=8)
+def _backend_version(backend):
+    if backend not in ("camoufox", "cloakbrowser"):
+        return None
+    try:
+        return metadata.version(backend)
+    except metadata.PackageNotFoundError:
+        return None
 
 
 # The latest manual decision is an override, not an additional signal.  Keep
@@ -445,6 +457,14 @@ class DatabaseClient:
         ON pipeline_run_history(finished_at DESC, run_id DESC)
         """)
         self.conn.execute("""
+        CREATE TABLE IF NOT EXISTS e2_events (
+            id INTEGER PRIMARY KEY, occurred_at TEXT NOT NULL, doi TEXT NOT NULL,
+            publisher TEXT, action TEXT NOT NULL, detail TEXT
+        )
+        """)
+        self.conn.execute("CREATE INDEX IF NOT EXISTS e2_time ON e2_events(occurred_at)")
+        self.conn.execute("CREATE INDEX IF NOT EXISTS e2_doi ON e2_events(doi, occurred_at)")
+        self.conn.execute("""
         CREATE TABLE IF NOT EXISTS browser_backend_events (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             attempted_at TEXT NOT NULL,
@@ -604,6 +624,12 @@ class DatabaseClient:
         )
         self._add_column_if_missing(
             "request_count INTEGER", table_name="browser_backend_events",
+        )
+        self._add_column_if_missing(
+            "delay_range TEXT", table_name="browser_backend_events",
+        )
+        self._add_column_if_missing(
+            "backend_version TEXT", table_name="browser_backend_events",
         )
         self._add_column_if_missing(
             "response_json TEXT", table_name="browser_backend_events",
@@ -2596,20 +2622,21 @@ class DatabaseClient:
                                      is_fallback=False, fallback_kind=None,
                                      proxy_route=None, retry_index=None,
                                      node_id=None, switch_reason=None, request_count=None,
-                                     response=None):
+                                     response=None, delay_range=None):
         """Persist one browser backend attempt for reliability analysis."""
+        version = _backend_version(backend)
         self.conn.execute(
             """INSERT INTO browser_backend_events
                (attempted_at, phase, publisher, doi, operation, backend,
                 outcome, failure_kind, error, duration_ms, is_fallback,
                 fallback_kind, proxy_route, retry_index, node_id, switch_reason, request_count,
-                response_json)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                response_json, backend_version, delay_range)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             (datetime.now(ZoneInfo("Asia/Shanghai")).isoformat(), phase,
              publisher, doi, operation, backend, outcome, failure_kind,
              (error or "")[:500], duration_ms, int(bool(is_fallback)),
              fallback_kind, proxy_route, retry_index, node_id, switch_reason, request_count,
-             json.dumps(response, ensure_ascii=False) if response else None),
+             json.dumps(response, ensure_ascii=False) if response else None, version, delay_range),
         )
         self.conn.commit()
 
@@ -2962,6 +2989,13 @@ class DatabaseClient:
     # Phase E2: MinerU PDF 全文解析
     # ==================================================================
 
+    def _e2_event(self, doi, action, detail=None):
+        self.conn.execute(
+            """INSERT INTO e2_events(occurred_at, doi, publisher, action, detail)
+               SELECT ?, doi, publisher, ?, ? FROM papers WHERE doi=?""",
+            (datetime.now(ZoneInfo("Asia/Shanghai")).isoformat(), action, detail, doi),
+        )
+
     def record_e2_deferral(self, doi, reason):
         """Save a deferral without changing retry eligibility.
 
@@ -2972,12 +3006,14 @@ class DatabaseClient:
         reason : str
             Download reservation or cooldown code.
         """
-        self.conn.execute(
+        cursor = self.conn.execute(
             """UPDATE papers SET mineru_defer_reason = ?
                WHERE doi = ? AND mineru_parse_status = 'pending'
                AND mineru_pdf_manual = 0""",
             (reason, doi),
         )
+        if cursor.rowcount:
+            self._e2_event(doi, "deferred", reason)
         self.conn.commit()
 
     def get_e2_failures(self, search: str, page: int, page_size: int):
@@ -3046,7 +3082,7 @@ class DatabaseClient:
         condition = "doi = ?"
         if recovery_only:
             condition += f" AND {E2_RECOVERY_SQL} AND ({E2_SCREEN_ELIGIBLE_SQL})"
-        return self.conn.execute(
+        changed = self.conn.execute(
             f"""
             UPDATE papers
             SET mineru_parse_status = 'pending',
@@ -3058,6 +3094,9 @@ class DatabaseClient:
             """,
             (imported_pdf, doi),
         ).rowcount
+        if changed and (imported_pdf or recovery_only):
+            self._e2_event(doi, "manual" if imported_pdf else "reuse")
+        return changed
 
     def update_mineru_result(self, doi, fulltext, output_dir, status, status_date):
         """
@@ -3094,17 +3133,19 @@ class DatabaseClient:
             """,
             (fulltext, output_dir, status, status_date, doi),
         )
+        self._e2_event(doi, "parsed", status)
         self.conn.commit()
 
-    def update_mineru_error(self, doi, error, status, status_date):
+    def update_mineru_error(self, doi, error, status, status_date, detail="processing"):
         """
-        Phase E2 错误处理: 记录 MinerU 解析失败信息。
+        Record a failed or skipped E2 operation and its diagnostic category.
 
-        Args:
-            doi:         论文 DOI
-            error:       错误描述字符串
-            status:      FetchStatus.FAILED.value
-            status_date: 处理日期时间字符串
+        Parameters
+        ----------
+        doi, error, status, status_date : str
+            Target DOI, error message, terminal state and processing timestamp.
+        detail : str, optional
+            Operation and reason code for recovery history.
         """
         if not self.paper_doi_exists(doi):
             raise DataBaseDOINotExists(
@@ -3121,6 +3162,7 @@ class DatabaseClient:
             """,
             (error, status, status_date, doi),
         )
+        self._e2_event(doi, status, detail)
         self.conn.commit()
 
     # ==================================================================

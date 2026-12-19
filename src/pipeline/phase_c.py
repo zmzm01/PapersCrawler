@@ -17,6 +17,7 @@ from pipeline.article_types import _classify, _title_reason
 from common import format_error_for_record
 from db.database import FetchStatus
 from pipeline.base import (
+    _page_response,
     SCRAPER_MAP,
     create_scraper,
     record_browser_event,
@@ -465,9 +466,7 @@ def _scrape_publisher(db, publisher, papers, *, manual=False):
                     if operation == "prewarm":
                         response = getattr(scraper, "last_prewarm_diagnostics", None)
                     elif operation == "page_fetch":
-                        details = getattr(scraper, "last_page_diagnostics", None)
-                        if isinstance(details, dict):
-                            response = details.get("response")
+                        response = _page_response(scraper)
                     record_browser_event(
                         db, "C", publisher, doi, operation, route.backend, outcome,
                         failure_kind=failure_kind, error=error_text,

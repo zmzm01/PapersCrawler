@@ -47,6 +47,7 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
 from pipeline.run_history import list_runs
 from web import phase_c as phase_c_center
+from web.source_quality import _report as _quality_report
 from fastapi.responses import (
     FileResponse,
     HTMLResponse,
@@ -1018,3 +1019,24 @@ async def download_report(filename: str):
         if file_path.exists():
             return FileResponse(str(file_path), filename=filename, media_type="text/markdown")
     return JSONResponse({"error": "File not found"}, status_code=404)
+
+
+@app.get("/source-quality", response_class=HTMLResponse)
+def source_quality(request: Request, days: int = 7, doi: str = ""):
+    """Show source attempts and recovery events.
+
+    Parameters
+    ----------
+    request : Request
+        Current WebUI request.
+    days : int
+        Selected calendar window.
+    doi : str
+        Optional exact paper identifier.
+    """
+    if days not in (7, 30, 90):
+        raise HTTPException(422, "请选择 7、30 或 90 天。")
+    with DatabaseClient(DB_PATH) as database:
+        _ensure_database_initialized(database)
+        report = _quality_report(database.conn, days, doi.strip()[:300])
+    return templates.TemplateResponse(request, "source_quality.html", report)

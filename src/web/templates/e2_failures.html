@@ -6,6 +6,7 @@
     <h2>Phase E2 失败与延期</h2>
     <p class="page-intro">打开论文来源手动下载 PDF，再上传到解析队列。已有 PDF 可以直接重试解析。</p>
   </div>
+  <a class="btn btn-secondary" href="/source-quality">来源质量与恢复历史</a>
 </header>
 
 <form class="review-filters" method="get" action="/e2-failures">
@@ -39,6 +40,7 @@
           {% if paper.page_url %}<a href="{{ paper.page_url }}" target="_blank" rel="noopener noreferrer">出版社页面</a>{% endif %}
           {% if paper.pdf_url %}<a href="{{ paper.pdf_url }}" target="_blank" rel="noopener noreferrer">PDF 链接</a>{% endif %}
           <a href="{{ paper.doi_url }}" target="_blank" rel="noopener noreferrer">DOI</a>
+          <a href="/source-quality?doi={{ paper.doi | urlencode }}&amp;days=90">恢复历史</a>
           <a href="/source-errors?phase=E2&amp;doi={{ paper.doi | urlencode }}">抓取记录</a>
         </div>
         {% if paper.open_locations %}

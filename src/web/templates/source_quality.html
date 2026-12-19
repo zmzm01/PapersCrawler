@@ -1,0 +1,54 @@
+{% extends "base.html" %}
+{% block title %}来源质量{% endblock %}
+{% block content %}
+<header class="page-header">
+  <div><h2>来源质量</h2><p class="page-intro">{{ start }} 至今 · 北京时间 · 自动记录</p></div>
+  <a class="btn btn-secondary" href="/source-errors?doi={{ doi|urlencode }}">抓取错误</a>
+</header>
+<form class="review-filters" method="get">
+  <label>时间范围<select name="days">{% for n in (7,30,90) %}<option value="{{ n }}" {% if days==n %}selected{% endif %}>近 {{ n }} 天</option>{% endfor %}</select></label>
+  <label class="review-search">按论文查询<input name="doi" type="search" maxlength="300" value="{{ doi }}" placeholder="输入完整 DOI"></label>
+  <button class="btn btn-primary">查看</button>
+  {% if doi %}<a href="?days={{ days }}">全部论文</a>{% endif %}
+</form>
+<div class="source-quality">
+{% if doi %}
+<section><h3>恢复历史 · {{ doi }}</h3>
+{% for when,action,detail in history %}
+<p><time>{{ when.strftime('%Y-%m-%d %H:%M:%S') }}</time>　<strong>{{ action }}</strong>　{{ detail }}</p>
+{% else %}<p>所选时间内没有记录。</p>{% endfor %}
+</section>
+{% endif %}
+<section>
+<h3>文章页与 PDF 访问</h3>
+<div class="quality-counts">
+{% for key,label in [('success','成功'),('failed','失败'),('skipped','跳过')] %}
+<div>{{ label }} <strong>{{ operations[key] }}</strong> 次</div>{% endfor %}
+</div>
+<p>每次尝试按阶段计数。成功率与验证拦截率的分母为成功加失败，跳过单列。均耗时包含跳过。上期取相邻等长时段。</p>
+{% if failures %}<p>含启动与预热的失败分布　{% for kind,count in failures %}{{ kind }} × {{ count }}　{% endfor %}</p>{% endif %}
+<div class="quality-scroll"><table>
+<thead><tr><th>出版社</th><th>阶段</th><th>操作</th><th>成功率</th><th>上期成功率</th><th>验证拦截率</th><th>上期拦截率</th></tr></thead>
+<tbody>{% for trend in trends %}<tr>{% for item in trend %}<td>{{ item }}</td>{% endfor %}</tr>
+{% else %}<tr><td colspan="7">暂无访问记录</td></tr>{% endfor %}</tbody></table></div>
+</section>
+<section><h3>浏览器与请求方式</h3>
+<div class="quality-scroll"><table>
+<thead><tr>{% for label in ['出版社','阶段','操作','浏览器后端','路线','最后传输方式','配置间隔','成功率','上期成功率','验证拦截率','跳过','均耗时'] %}<th>{{ label }}</th>{% endfor %}</tr></thead>
+<tbody>
+{% for publisher,phase,stage,backend,version,route,transport,delay,rate,prior,block,skip,latency in rows %}
+<tr><td>{{ publisher|upper }}</td><td>{{ phase }}</td><td>{{ stage }}</td><td>{{ backend }} {{ version }}</td><td>{{ route }}</td><td>{{ transport }}</td><td>{{ delay }}</td><td><strong>{{ rate }}</strong></td><td>{{ prior }}</td><td>{{ block }}</td><td>{{ skip }}</td><td>{{ latency }}</td></tr>
+{% else %}<tr><td colspan="12">暂无访问记录</td></tr>{% endfor %}
+</tbody></table></div>
+<p>配置间隔是论文之间的等待范围，单篇重试与实际用时可能不同。后端显示可用的 Python 包版本。HTTP 请求可能在浏览器会话中发起。旧记录缺少传输方式时保留未知。样本小或文章组成变化时，请谨慎比较。</p>
+</section>
+<section>
+<h3>E2 处理与恢复</h3>
+<p>以窗口内有处理记录的去重 DOI 为分母，延期与补传可重叠。恢复时长取窗口内首次失败或延期至下次解析成功的中位数。仅从启用事件记录后统计。</p>
+<div class="quality-scroll"><table>
+<thead><tr><th>出版社</th><th>论文</th><th>延期率</th><th>人工补传率</th><th>解析成功篇数</th><th>恢复时长</th></tr></thead>
+<tbody>{% for summary in summaries %}<tr>{% for item in summary %}<td>{{ item }}</td>{% endfor %}</tr>
+{% else %}<tr><td colspan="6">尚无新处理记录，历史访问见上表。</td></tr>{% endfor %}</tbody></table></div>
+</section>
+</div>
+{% endblock %}
