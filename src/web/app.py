@@ -47,6 +47,7 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
 from pipeline.run_history import list_runs
 from web import phase_c as phase_c_center
+from web.pdf_identity import _pdf_identity
 from web.source_quality import _report as _quality_report
 from fastapi.responses import (
     FileResponse,
@@ -567,7 +568,7 @@ def e2_failures_page(request: Request, search: str = "", page: int = 1):
     })
 
 
-def _queue_e2_pdf(paper_id, upload):
+def _queue_e2_pdf(paper_id, upload, confirmed=False):
     """Install a complete PDF and commit the guarded E2 state transition."""
     with DatabaseClient(DB_PATH) as db:
         _ensure_database_initialized(db)
@@ -580,6 +581,7 @@ def _queue_e2_pdf(paper_id, upload):
             path = local_pdf_path(MINERU_OUTPUT_DIR, row["doi"])
         except ValueError as error:
             raise HTTPException(409, "unavailable") from error
+        identity = _pdf_identity(upload, row["doi"]) if upload else None
         with db.conn:
             if not db.reset_mineru_parse(
                 row["doi"], recovery_only=True, imported_pdf=upload is not None,
@@ -589,7 +591,14 @@ def _queue_e2_pdf(paper_id, upload):
                 if not is_valid_pdf_file(path):
                     raise HTTPException(409, "no_local_pdf")
                 return
-            if is_valid_pdf_file(path) or not store_pdf_if_missing(path, upload):
+            if is_valid_pdf_file(path):
+                raise HTTPException(409, "local_pdf_exists")
+            if identity == "mismatch":
+                raise HTTPException(422, "doi_mismatch")
+            if identity == "unknown" and not confirmed:
+                raise HTTPException(428, "confirm_doi")
+            db._e2_event(row["doi"], "identity", identity)
+            if not store_pdf_if_missing(path, upload):
                 raise HTTPException(409, "local_pdf_exists")
 
 
@@ -623,7 +632,10 @@ async def upload_e2_pdf(request: Request, paper_id: int, reuse: bool = False):
             if upload.read(5) != b"%PDF-":
                 raise HTTPException(422, "invalid_pdf")
             upload.seek(0)
-            await run_in_threadpool(_queue_e2_pdf, paper_id, upload)
+            await run_in_threadpool(
+                _queue_e2_pdf, paper_id, upload,
+                request.headers.get("x-confirm-doi") == "yes",
+            )
     return {"ok": True}
 
 

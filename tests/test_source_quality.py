@@ -1,9 +1,32 @@
 """Offline checks for source quality denominators and recovery events."""
 
 from datetime import datetime, timedelta
+from io import BytesIO
+
+import pytest
 
 from db.database import DatabaseClient
+from web import pdf_identity
 from web.source_quality import _report, _SHANGHAI
+
+
+@pytest.mark.parametrize(("body", "expected"), [
+    ("DOI: 10.1126/test", "matched"),
+    ("https://doi.org/10.1126/other", "mismatch"),
+    ("References\nDOI: 10.1126/other", "unknown"),
+    ("DOI: 10.1126/abc\nDOI: 10.1126/test", "unknown"),
+    ("Cover\f10.1126/Test", "matched"),
+])
+def test_pdf_doi(body, expected, monkeypatch):
+    """Never leave the upload cursor at EOF after text extraction."""
+    def extract(*args, stdin, stdout, **kwargs):
+        stdin.read()
+        stdout.write(body.encode())
+
+    monkeypatch.setattr(pdf_identity.subprocess, "run", extract)
+    upload = BytesIO(b"%PDF-")
+    assert pdf_identity._pdf_identity(upload, "10.1126/test") == expected
+    assert upload.tell() == 0
 
 
 def test_source_quality(tmp_path):

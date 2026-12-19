@@ -137,7 +137,7 @@ def test_upload_queues_pdf_and_rejects_duplicate(e2_queue):
     """A browser upload installs the pipeline file and clears the stale error."""
     client, database_path, output_dir = e2_queue
     endpoint = "/api/e2-failures/1/pdf"
-    headers = {"Content-Type": "application/pdf"}
+    headers = {"Content-Type": "application/pdf", "X-Confirm-DOI": "yes"}
     assert client.post(endpoint, content=PDF).status_code == 415
     assert client.post(endpoint, content=b"<html>", headers=headers).status_code == 422
     assert _parse_state(database_path, 1)[:2] == ("failed", "PDF 403")
@@ -157,7 +157,7 @@ def test_retry_existing_pdf_and_reject_ineligible_paper(e2_queue):
     path = output_dir / "10.1234_retry" / "paper.pdf"
     path.parent.mkdir(parents=True)
     path.write_bytes(PDF)
-    headers = {"Content-Type": "application/pdf"}
+    headers = {"Content-Type": "application/pdf", "X-Confirm-DOI": "yes"}
     assert "?reuse=true" in client.get("/e2-failures?search=Retry").text
     assert client.post(
         "/api/e2-failures/2/pdf", headers=headers, content=PDF,
@@ -177,7 +177,7 @@ def test_upload_size_and_disk_error_preserve_failed_state(e2_queue, monkeypatch)
     """An oversized or unwritable upload leaves the failure available to retry."""
     client, database_path, _ = e2_queue
     endpoint = "/api/e2-failures/1/pdf"
-    headers = {"Content-Type": "application/pdf"}
+    headers = {"Content-Type": "application/pdf", "X-Confirm-DOI": "yes"}
     monkeypatch.setattr(web_app, "PDF_UPLOAD_LIMIT", len(PDF) - 1)
     assert client.post(endpoint, content=PDF, headers=headers).status_code == 413
     monkeypatch.setattr(web_app, "PDF_UPLOAD_LIMIT", len(PDF))
@@ -208,8 +208,31 @@ def test_deferred_pdf_upload(e2_queue, legacy):
     assert "Clear Paper" in html
     assert ("出版社当前处于冷却期" if legacy else "当日下载总额已用完") in html
     endpoint = "/api/e2-failures/5/pdf"
-    headers = {"Content-Type": "application/pdf"}
+    headers = {"Content-Type": "application/pdf", "X-Confirm-DOI": "yes"}
     assert client.post(endpoint, content=PDF, headers=headers).status_code == 200
     assert "Clear Paper" not in client.get(page).text
     assert client.post(endpoint, content=PDF, headers=headers).status_code == 409
     assert _parse_state(database_path, 5) == ("pending", None, None)
+
+
+def test_unknown_and_conflicting_doi(e2_queue, monkeypatch):
+    """Require confirmation for ambiguous files and reject explicit conflicts."""
+    client, path, output = e2_queue
+    endpoint = "/api/e2-failures/1/pdf"
+    headers = {"Content-Type": "application/pdf"}
+    monkeypatch.setattr(web_app, "_pdf_identity", lambda *_: "unknown")
+    assert client.post(endpoint, content=PDF, headers=headers).status_code == 428
+    monkeypatch.setattr(web_app, "_pdf_identity", lambda *_: "mismatch")
+    headers["X-Confirm-DOI"] = "yes"
+    assert client.post(endpoint, content=PDF, headers=headers).status_code == 422
+    assert _parse_state(path, 1)[:2] == ("failed", "PDF 403")
+    assert not list(output.rglob("paper.pdf"))
+    with DatabaseClient(path) as db:
+        assert db.conn.execute("SELECT COUNT(*) FROM e2_events").fetchone()[0] == 0
+    monkeypatch.setattr(web_app, "_pdf_identity", lambda *_: "matched")
+    headers.pop("X-Confirm-DOI")
+    assert client.post(endpoint, content=PDF, headers=headers).status_code == 200
+    with DatabaseClient(path) as db:
+        assert [row[0] for row in db.conn.execute(
+            "SELECT action FROM e2_events ORDER BY id"
+        )] == ["manual", "identity"]

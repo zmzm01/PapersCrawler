@@ -83,7 +83,7 @@
         {% if paper.path_unavailable %}
         <span class="text-muted">本地 PDF 目录不可用</span>
         {% elif paper.eligible %}
-        <form autocomplete="off" class="e2-upload" data-e2-upload
+        <form autocomplete="off" class="e2-upload" data-e2-upload data-doi="{{ paper.doi }}"
               data-endpoint="/api/e2-failures/{{ paper.id }}/pdf{% if paper.local_pdf %}?reuse=true{% endif %}"
               data-limit="{{ upload_limit_mib * 1024 * 1024 }}">
           {% if paper.local_pdf %}

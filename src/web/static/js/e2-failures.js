@@ -1,4 +1,5 @@
 const e2Errors = {
+  doi_mismatch: '首页标注的 DOI 与当前论文不符，请检查文件。',
   invalid_pdf: '文件内容必须是 PDF。',
   too_large: 'PDF 超出上传大小上限。',
   missing: '找不到这篇论文，请刷新列表。',
@@ -44,11 +45,21 @@ document.querySelectorAll('[data-e2-upload]').forEach(form => {
     if (input) input.disabled = true;
     status.textContent = file ? '正在上传 PDF…' : '正在提交…';
     try {
-      const response = await fetch(form.dataset.endpoint, {
+      const send = (headers = {}) => fetch(form.dataset.endpoint, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/pdf' },
+        headers: { 'Content-Type': 'application/pdf', ...headers },
         body: file,
       });
+      let response = await send();
+      if (file && response.status === 428) {
+        if (!confirm(`无法自动核对 DOI。请确认 ${file.name} 对应 ${form.dataset.doi} 后继续。`)) {
+          clearSelection();
+          input.disabled = false;
+          status.textContent = '已取消，未保存文件。';
+          return;
+        }
+        response = await send({'X-Confirm-DOI': 'yes'});
+      }
       if (!response.ok) {
         const result = await response.json().catch(() => ({}));
         status.textContent = response.status === 413
