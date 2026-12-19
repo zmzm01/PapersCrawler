@@ -344,6 +344,16 @@ Node 脚本先以唯一占位符保护 `\(...\)` 与 `\[...\]`，防止 Markdown
 - `--phases A,B,...`：按需运行指定阶段。
 - 旧的 `src/main.py` 仅保留兼容用途；`tools/schedule_daily.py` 和 `tools/schedule_weekly.py` 已删除，生产调度统一使用 `tools/run_pipeline.py`。
 
+## 来源质量反馈
+
+`browser_backend_events` 增加可空的 `backend_version` 和 `delay_range`。记录 Python 包版本和论文间隔配置。实际传输来自 `response_json.transport`，不从后端名称推测。一次阶段尝试可能含多个底层请求，保留最后的传输信息。来源质量页查询现有记录，不发起站点探测，不自动更改访问策略。
+
+`/source-quality?days=7&doi=...` 支持 7、30、90 日窗口，从上海时区首日零点到查询时刻，与整体前移同样天数的时段比较。按来源与操作计数，成功和失败构成分母，跳过单列。启动与预热不进入顶部访问总数。
+
+`e2_events(id, occurred_at, doi, publisher, action, detail)` 在延期、补传、复用、解析结束的同一事务中追加事件。处理指标按窗口内有处理事件的 DOI 去重，延期与补传允许重叠。每次恢复耗时从窗口内首个未恢复的失败或延期开始，直到下一次成功，未恢复样本不计入中位数。旧数据不反推事件时间。
+
+WebUI 在写事务前调用 `pdftotext`，最长等待 10 秒。返回 428 时客户端经人工确认后以 `X-Confirm-DOI: yes` 重传。明确冲突返回 422，确认头不能覆盖。取消和失败不会写文件或提交恢复事件。只记录核对结果，不存提取的 PDF 文本。
+
 ## 来源访问预算与运行历史
 
 Phase C 按路由与后端组合分配 60 秒，E2 补链接和下载分别分配 90 和 120 秒。主文档提交后按目标 DOI 与所需字段判就绪。生产 APS 走普通来源路由，独立节点池只用于诊断。`publisher_rate_limits` 以来源标识为主键，保存出版社、独立 PDF 来源以及 OpenAlex 的冷却。独立 PDF 来源以 `pdf:<host>` 表示。下载配额按 DOI 预约一次，各路由重试共享预约。
@@ -366,6 +376,7 @@ WebUI 使用 FastAPI + Jinja2，当前页面如下：
 | Relevance Review | `/relevance-review` | 全文终审、随机待审跳转和摘要抽查 cohort |
 | Review Detail | `/relevance-review/{doi}` | 查看摘要/全文/LLM 结果并提交审核 |
 | E2 失败与延期 | `/e2-failures` | 查找全文失败、打开来源链接、补传或复用本地 PDF |
+| 来源质量 | `/source-quality` | 侧栏直达访问统计和单篇恢复历史 |
 | 抓取错误 | `/source-errors` | 按阶段和 DOI 检索失败请求及响应证据 |
 
 WebUI 的表现层以中文为默认阅读语言，同时保留现有中英文切换。导航、页面标题、筛选控件和
