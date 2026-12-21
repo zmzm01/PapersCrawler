@@ -8,14 +8,17 @@ from datetime import datetime
 
 import requests
 
-from config import CFG
 from common import format_error_for_record
+from config import CFG
 from db.database import DatabaseClient, FetchStatus
-from pipeline.article_types import _crossref_notice, _title_reason
 from pipeline.access import pause_publisher, publisher_paused
+from pipeline.article_types import _crossref_notice, _title_reason
 from sources.crossref import CrossrefClient, NotFoundError
 from sources.openalex import (
-    OpenAlexAccessDenied, OpenAlexClient, OpenAlexNotFoundError, OpenAlexRateLimited,
+    OpenAlexAccessDenied,
+    OpenAlexClient,
+    OpenAlexNotFoundError,
+    OpenAlexRateLimited,
 )
 
 logger = logging.getLogger(__name__)
@@ -37,6 +40,44 @@ def _crossref_links(metadata):
                 "license": None,
             })
     return links
+
+
+def _merge_openalex_result(db, doi: str, timestamp: str, metadata, error) -> str:
+    """Isolate malformed metadata to one DOI without masking database failures."""
+    if metadata is not None:
+        try:
+            db.update_openalex_metadata(doi, metadata, timestamp)
+        except (ValueError, TypeError, AttributeError, OverflowError) as merge_error:
+            error = merge_error
+        else:
+            db.update_openalex_status(doi, FetchStatus.SUCCESS.value, None, timestamp)
+            if hasattr(db, "get_metadata_gaps"):
+                missing = db.get_metadata_gaps(doi)
+            else:
+                fields = ("title", "authors", "published", "abstract")
+                if isinstance(metadata, dict):
+                    missing = [field for field in fields if not metadata.get(field)]
+                else:
+                    missing = [field for field in fields if not getattr(metadata, field, None)]
+            outcome = "incomplete" if missing else "complete"
+            logger.info(
+                "OpenAlex fallback [%s]: %s; missing fields: %s",
+                doi, outcome, ", ".join(missing) or "none",
+            )
+            return outcome
+
+    if error is None:
+        error = RuntimeError("No OpenAlex result")
+    if isinstance(error, OpenAlexNotFoundError):
+        status = FetchStatus.SKIPPED.value
+        outcome = "not_found"
+        logger.info("OpenAlex fallback [%s]: no record", doi)
+    else:
+        status = FetchStatus.FAILED.value
+        outcome = "failed"
+        logger.warning("OpenAlex fallback failed [%s]: %s", doi, error)
+    db.update_openalex_status(doi, status, format_error_for_record(error), timestamp)
+    return outcome
 
 
 def _fetch_openalex_fallbacks(db, fallback_tasks):
@@ -66,61 +107,28 @@ def _fetch_openalex_fallbacks(db, fallback_tasks):
             max_concurrency=CFG.OPENALEX_MAX_CONCURRENCY,
             return_errors=True,
         )
-        cooldown = max(
-            (error.seconds for error in errors_by_doi.values()
-             if isinstance(error, OpenAlexRateLimited)),
-            default=0,
-        )
-        if cooldown:
-            pause_publisher(db, "openalex", cooldown)
-        if any(isinstance(error, OpenAlexAccessDenied) for error in errors_by_doi.values()):
-            pause_publisher(db, "openalex", 3600)
-        for doi, timestamp in fallback_tasks:
-            metadata = metadata_by_doi.get(doi)
-            if metadata is not None:
-                db.update_openalex_metadata(doi, metadata, timestamp)
-                db.update_openalex_status(
-                    doi, FetchStatus.SUCCESS.value, None, timestamp,
-                )
-                if hasattr(db, "get_metadata_gaps"):
-                    missing = db.get_metadata_gaps(doi)
-                else:
-                    get_value = (metadata.get if isinstance(metadata, dict)
-                                 else lambda field: getattr(metadata, field, None))
-                    missing = [
-                        field for field in ("title", "authors", "published", "abstract")
-                        if not get_value(field)
-                    ]
-                counts["incomplete" if missing else "complete"] += 1
-                logger.info(
-                    "OpenAlex fallback [%s]: %s; missing fields: %s",
-                    doi, "incomplete" if missing else "complete",
-                    ", ".join(missing) or "none",
-                )
-                continue
-            error = errors_by_doi.get(doi, RuntimeError("No OpenAlex result"))
-            if isinstance(error, OpenAlexNotFoundError):
-                status = FetchStatus.SKIPPED.value
-                counts["not_found"] += 1
-                logger.info("OpenAlex fallback [%s]: no record", doi)
-            else:
-                status = FetchStatus.FAILED.value
-                counts["failed"] += 1
-                logger.warning("OpenAlex fallback failed [%s]: %s", doi, error)
-            db.update_openalex_status(
-                doi, status, format_error_for_record(error), timestamp,
-            )
     except Exception as error:
         logger.exception("OpenAlex fallback batch failed")
-        counts = {"complete": 0, "incomplete": 0, "not_found": 0,
-                  "failed": len(fallback_tasks)}
-        for doi, timestamp in fallback_tasks:
-            db.update_openalex_status(
-                doi, FetchStatus.FAILED.value,
-                format_error_for_record(error), timestamp,
-            )
+        metadata_by_doi = {}
+        errors_by_doi = {doi: error for doi, _ in fallback_tasks}
     finally:
         client.close()
+
+    cooldown = max(
+        (error.seconds for error in errors_by_doi.values()
+         if isinstance(error, OpenAlexRateLimited)),
+        default=0,
+    )
+    if cooldown:
+        pause_publisher(db, "openalex", cooldown)
+    if any(isinstance(error, OpenAlexAccessDenied) for error in errors_by_doi.values()):
+        pause_publisher(db, "openalex", 3600)
+
+    for doi, timestamp in fallback_tasks:
+        outcome = _merge_openalex_result(
+            db, doi, timestamp, metadata_by_doi.get(doi), errors_by_doi.get(doi),
+        )
+        counts[outcome] += 1
     logger.info(
         "OpenAlex fallback done: %d complete, %d incomplete, %d not found, %d failed",
         counts["complete"], counts["incomplete"], counts["not_found"], counts["failed"],

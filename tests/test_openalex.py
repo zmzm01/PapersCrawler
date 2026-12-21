@@ -145,6 +145,7 @@ def test_fallback_logs_merged_metadata_quality(tmp_path, monkeypatch, caplog):
     """Fallback diagnostics distinguish complete, incomplete and unavailable data."""
     import logging
     from unittest.mock import Mock
+
     import pipeline.phase_b as phase_b
 
     with DatabaseClient(tmp_path / "fallback.db") as db:
@@ -206,6 +207,7 @@ def test_phase_b_retries_only_older_mismatches_without_crossref(tmp_path, monkey
     """A retry is independent of today's Crossref discovery queue."""
     from datetime import datetime
     from unittest.mock import Mock
+
     from pipeline import phase_b
 
     monkeypatch.setattr(phase_b.CFG, "SKIP_PHASE_B", False)
@@ -223,3 +225,37 @@ def test_phase_b_retries_only_older_mismatches_without_crossref(tmp_path, monkey
         )
         phase_b.phase_b_crossref(database)
         assert [doi for doi, _ in fallback.call_args.args[1]] == ["10/old"]
+
+
+def test_bad_location_does_not_overwrite_other_fallbacks(tmp_path, monkeypatch):
+    """Keep successful merges before and after a malformed OpenAlex record."""
+    from unittest.mock import Mock
+
+    from pipeline import phase_b
+
+    client = Mock()
+    client.fetch_many.return_value = ({
+        "10/first": {"abstract": "first"},
+        "10/bad": {
+            "abstract": "reject",
+            "locations": [{"url": "https://example.org/bad.pdf", "priority": "bad"}],
+        },
+        "10/last": {"abstract": "last"},
+    }, {})
+    monkeypatch.setattr(phase_b, "OpenAlexClient", lambda **kwargs: client)
+    monkeypatch.setattr(phase_b.CFG, "OPENALEX_ENABLED", True)
+    tasks = [(doi, "now") for doi in ("10/first", "10/bad", "10/last")]
+    with DatabaseClient(tmp_path / "batch.db") as database:
+        database.init_db_papers()
+        for doi, _ in tasks:
+            database.insert_rss_basicinfo(doi, "RSS", "url", "J", "aps", "2026")
+        phase_b._fetch_openalex_fallbacks(database, tasks)
+        rows = database.conn.execute(
+            "SELECT doi, openalex_metadata_fetched_status, abstract FROM papers ORDER BY id"
+        )
+        assert [tuple(row) for row in rows] == [
+            ("10/first", "success", "first"),
+            ("10/bad", "failed", None),
+            ("10/last", "success", "last"),
+        ]
+    client.close.assert_called_once()

@@ -12,25 +12,35 @@ from datetime import datetime, timedelta
 from parsel import Selector
 
 from article_evidence import _science_article
-from config import CFG
-from pipeline.article_types import _classify, _title_reason
 from common import format_error_for_record
+from config import CFG
 from db.database import FetchStatus
+from pipeline.access import (
+    AUTH_COOLDOWN_SECONDS,
+    access_routes,
+    fetch_article,
+    launch_options,
+    pause_publisher,
+    publisher_paused,
+)
+from pipeline.article_types import _classify, _title_reason
 from pipeline.base import (
-    _page_response,
     SCRAPER_MAP,
+    _page_response,
     create_scraper,
     record_browser_event,
     source_proxy,
 )
-from pipeline.access import (
-    AUTH_COOLDOWN_SECONDS,
-    access_routes, fetch_article, launch_options, pause_publisher, publisher_paused,
-)
 from sources.publisher import (
-    AccessBudgetExceeded, AcceptedPaperError, ArticleNavigationError, ArticleNavigationTimeout,
-    NonResearchPageError, PageParseError, PublisherBotBlock,
-    SourceAccessDenied, SourceRateLimited,
+    AcceptedPaperError,
+    AccessBudgetExceeded,
+    ArticleNavigationError,
+    ArticleNavigationTimeout,
+    NonResearchPageError,
+    PageParseError,
+    PublisherBotBlock,
+    SourceAccessDenied,
+    SourceRateLimited,
 )
 
 logger = logging.getLogger(__name__)
@@ -72,13 +82,10 @@ def _extract_page_title(html):
     str
         页面标题（前 120 字符），提取失败返回空字符串。
     """
-    try:
-        mt = re.search(r'<title>(.*?)</title>', html, re.IGNORECASE | re.DOTALL)
-        if mt:
-            return mt.group(1).strip()[:120]
-    except Exception:
-        pass
-    return ""
+    if not isinstance(html, str):
+        return ""
+    match = re.search(r"<title>(.*?)</title>", html, re.IGNORECASE | re.DOTALL)
+    return match.group(1).strip()[:120] if match else ""
 
 
 def _has_bot_markers(html, page_title=""):
@@ -223,6 +230,7 @@ def phase_c_publisher(db, publishers):
             if not disabled_for_pub:
                 continue
             timestamp = str(datetime.now())
+            skipped = 0
             for paper in disabled_for_pub:
                 try:
                     db.update_error_message(
@@ -233,10 +241,11 @@ def phase_c_publisher(db, publishers):
                         "publisher_page_fetched_date", timestamp,
                     )
                 except Exception:
-                    pass
+                    logger.exception("Failed to mark disabled publisher paper %s", paper["doi"])
+                else:
+                    skipped += 1
             logger.info(
-                f"Publisher {publisher_key} is disabled, "
-                f"skipped {len(disabled_for_pub)} papers"
+                "Publisher %s is disabled, skipped %d papers", publisher_key, skipped,
             )
             continue
 
