@@ -4,7 +4,7 @@ Phase F: LLM paper summarization.
 
 import json
 import logging
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from datetime import datetime
 
 from config import CFG, DATA_DIR, load_keywords
@@ -83,6 +83,24 @@ def _fix_summary_with_formula_fixer(
     return json.dumps(fixed_summary, ensure_ascii=False), fixed_count
 
 
+def _summary_input(db, paper):
+    """Read one article on the database thread when a worker is available."""
+    text = ""
+    if paper["mineru_output_dir"]:
+        path = DATA_DIR / paper["mineru_output_dir"] / "full.md"
+        try:
+            text = path.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            pass
+        except (OSError, UnicodeError):
+            logger.warning("Cannot read fulltext file: %s", path)
+    if not text.strip():
+        text = db.get_summary_fulltext(paper["doi"])
+    if not text.strip():
+        return None
+    return render_summary_input(paper["title"] or "", text)
+
+
 def phase_f_llm_summary(db):
     """Generate structured summaries for relevant papers via DeepSeek API.
 
@@ -99,11 +117,12 @@ def phase_f_llm_summary(db):
     if domain_config.get("scope_definition"):
         papers = db.get_pending_summary_papers(
             limit=CFG.MAX_PAPERS_PER_PHASE,
+            lightweight=True,
             adjacent_since=CFG.REPORT_ADJACENT_OBSERVATION_SINCE,
         )
     else:
         # Keep the legacy fallback for installations without a scope file.
-        papers = db.get_pendings("llm_summary_status")
+        papers = db.get_pendings("llm_summary_status", lightweight=True)
         if CFG.MAX_PAPERS_PER_PHASE:
             papers = papers[:CFG.MAX_PAPERS_PER_PHASE]
     if not papers:
@@ -113,45 +132,14 @@ def phase_f_llm_summary(db):
     summarizer = DeepSeekPaperSummarizer(llm_api_config=CFG.LLM_API_CONFIG_DICT_SUMM)
     formula_enabled = not CFG.SKIP_FORMULA_FIX
 
-    tasks = []
-    for paper in papers:
-        doi = paper["doi"]
-
-        mineru_text = ""
-        output_dir = paper["mineru_output_dir"] or ""
-        if output_dir:
-            full_md_path = DATA_DIR / output_dir / "full.md"
-            try:
-                if full_md_path.exists():
-                    mineru_text = full_md_path.read_text(encoding="utf-8")
-            except Exception:
-                logger.warning(f"Cannot read fulltext file: {full_md_path}")
-
-        if not mineru_text.strip():
-            mineru_text = paper["mineru_fulltext"] or ""
-        if not mineru_text.strip():
-            logger.info(f"No MinerU text, skipping summary: {doi}")
-            db.update_llm_summary_error(
-                doi, "No MinerU fulltext available",
-                FetchStatus.SKIPPED.value, str(datetime.now()),
-            )
-            continue
-        article_text = render_summary_input(paper["title"] or "", mineru_text)
-        tasks.append((paper, article_text))
-
-    if not tasks:
-        logger.info("Phase F: no full text available")
-        return
-
-    logger.info(f"Phase F: {len(tasks)} papers to summarize")
-
-    max_workers = min(len(tasks), CFG.LLM_CONCURRENT_MAX)
+    max_workers = min(len(papers), CFG.LLM_CONCURRENT_MAX)
+    formula_workers = 0
     logger.info(f"Phase F: {max_workers} concurrent workers")
     formula_executor = None
     formula_futures = {}
     formula_circuit_breaker = None
     if formula_enabled:
-        formula_workers = min(len(tasks), CFG.FORMULA_FIX_CONCURRENT_MAX)
+        formula_workers = min(len(papers), CFG.FORMULA_FIX_CONCURRENT_MAX)
         formula_executor = ThreadPoolExecutor(max_workers=formula_workers)
         formula_circuit_breaker = LLMCircuitBreaker(
             CFG.LLM_CIRCUIT_BREAKER_THRESHOLD,
@@ -166,16 +154,63 @@ def phase_f_llm_summary(db):
 
     try:
         with ThreadPoolExecutor(max_workers=max_workers) as executor:
-            futures = {
-                executor.submit(
-                    summarizer.call_deepseek_api, article_text, CFG.SUMMARIES_PROMPT,
-                    circuit_breaker,
-                ): paper
-                for paper, article_text in tasks
-            }
-            for future in as_completed(futures):
-                paper = futures[future]
-                doi = paper["doi"]
+            pending = iter(papers)
+            futures = {}
+            exhausted = False
+            # Bound both queues even when formula repair lags behind summaries.
+            capacity = max_workers + formula_workers
+            while True:
+                while (not exhausted and not circuit_breaker.is_open
+                       and len(futures) < max_workers
+                       and len(futures) + len(formula_futures) < capacity):
+                    paper = next(pending, None)
+                    if paper is None:
+                        exhausted = True
+                        break
+                    doi = paper["doi"]
+                    article_text = _summary_input(db, paper)
+                    if not article_text:
+                        logger.info("No MinerU text, skipping summary: %s", doi)
+                        db.update_llm_summary_error(
+                            doi, "No MinerU fulltext available",
+                            FetchStatus.SKIPPED.value, str(datetime.now()),
+                        )
+                        continue
+                    future = executor.submit(
+                        summarizer.call_deepseek_api, article_text, CFG.SUMMARIES_PROMPT,
+                        circuit_breaker,
+                    )
+                    futures[future] = doi
+                    del article_text
+
+                if not futures and not formula_futures:
+                    break
+                done, _ = wait(
+                    [*futures, *formula_futures], return_when=FIRST_COMPLETED,
+                )
+                future = done.pop()
+                if future in formula_futures:
+                    doi, timestamp = formula_futures.pop(future)
+                    try:
+                        result_str, fixed_count = future.result()
+                        if fixed_count:
+                            logger.info(
+                                "FormulaFixer: [%s] %s 个文本节点已修复",
+                                doi,
+                                fixed_count,
+                            )
+                        db.update_llm_summary(
+                            doi, result_str, FetchStatus.SUCCESS.value, timestamp,
+                        )
+                        success_count += 1
+                    except Exception as e:
+                        logger.exception("FormulaFixer summary error [%s]", doi)
+                        db.update_llm_summary_error(
+                            doi, format_error_for_record(e), FetchStatus.FAILED.value, timestamp,
+                        )
+                    continue
+
+                doi = futures.pop(future)
                 timestamp = str(datetime.now())
                 try:
                     result_str = future.result()
@@ -206,7 +241,7 @@ def phase_f_llm_summary(db):
                             formula_circuit_breaker,
                             CFG.FORMULA_FIX_MAX_REPAIR_ROUNDS,
                         )
-                        formula_futures[formula_future] = (paper, timestamp)
+                        formula_futures[formula_future] = (doi, timestamp)
                     else:
                         db.update_llm_summary(
                             doi, json.dumps(parsed, ensure_ascii=False),
@@ -241,26 +276,6 @@ def phase_f_llm_summary(db):
                         doi, format_error_for_record(e), FetchStatus.FAILED.value, timestamp,
                     )
 
-        for future in as_completed(formula_futures):
-            paper, timestamp = formula_futures[future]
-            doi = paper["doi"]
-            try:
-                result_str, fixed_count = future.result()
-                if fixed_count:
-                    logger.info(
-                        "FormulaFixer: [%s] %s 个文本节点已修复",
-                        doi,
-                        fixed_count,
-                    )
-                db.update_llm_summary(
-                    doi, result_str, FetchStatus.SUCCESS.value, timestamp,
-                )
-                success_count += 1
-            except Exception as e:
-                logger.exception("FormulaFixer summary error [%s]", doi)
-                db.update_llm_summary_error(
-                    doi, format_error_for_record(e), FetchStatus.FAILED.value, timestamp,
-                )
     finally:
         if formula_executor is not None:
             formula_executor.shutdown(wait=True)
