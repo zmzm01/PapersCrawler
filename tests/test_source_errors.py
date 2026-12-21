@@ -14,6 +14,7 @@ from pipeline.access import AccessRoute
 from sources.publisher import BasePublisherScraper, PublisherBotBlock
 from sources.response_evidence import response_evidence
 from web import app as web_app
+from web import shared
 
 RAY_ID = "0a1b2c3d4e5f6789-IAD"
 
@@ -52,7 +53,7 @@ def test_response_evidence_tracks_login_without_retaining_secrets():
 def test_access_evidence_reaches_phase_events_and_filtered_page(tmp_path, monkeypatch):
     """A blocked prewarm and a blocked PDF request have distinct audit operations."""
     database_path = tmp_path / "papers.db"
-    monkeypatch.setattr(web_app, "DB_PATH", database_path)
+    monkeypatch.setattr(shared, "DB_PATH", database_path)
     monkeypatch.setattr(phase_c.CFG, "PREFETCH_NON_RESEARCH", False)
 
     class PrewarmScraper(BasePublisherScraper):

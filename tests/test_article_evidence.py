@@ -9,8 +9,13 @@ from fastapi import HTTPException
 from starlette.requests import Request
 
 from db.database import DatabaseClient
-from sources.publisher import APSScraper, AcceptedPaperError, ScienceScraper, NonResearchPageError
-from web import app, phase_c
+from sources.publisher import (
+    AcceptedPaperError,
+    APSScraper,
+    NonResearchPageError,
+    ScienceScraper,
+)
+from web import app, phase_c, shared
 
 APS = """<html><script>Object.assign(window.apsPageData, {"pageType":"accepted_paper",
 "content":{"id":"10.1103/test"}});</script><h1>Evidence for a result</h1></html>"""
@@ -56,7 +61,7 @@ def test_aps_embedded_type_pending_then_recheck(tmp_path):
 def test_archive_validates_and_deduplicates(tmp_path, monkeypatch):
     """Exclude and restore are separate immutable events; raw pages remain private."""
     path = tmp_path / "db"
-    monkeypatch.setattr(app, "DB_PATH", path)
+    monkeypatch.setattr(shared, "DB_PATH", path)
     with DatabaseClient(path) as db:
         db.init_db_papers()
         _insert(db, "10.1126/test", "science")

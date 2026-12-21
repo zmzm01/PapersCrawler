@@ -19,6 +19,10 @@
 
 {% if papers %}
 <p class="text-muted e2-queue-note">共 {{ total }} 篇 · 单篇 PDF 上限 {{ upload_limit_mib }} MiB</p>
+<div class="papers-toolbar" id="e2-batch" hidden>
+  <button type="button" class="btn btn-primary" disabled>上传已选 PDF</button>
+  <span role="status">逐行选择文件后，可一次提交本页选中的 PDF。</span>
+</div>
 <table class="review-table e2-table">
   <thead>
     <tr>
@@ -59,6 +63,9 @@
       </td>
       <td data-label="处理状态">
         <div>
+          {% if paper.invalid_local_pdf %}
+          <p class="e2-error">本地 PDF 未通过首尾检查或无法读取，请补传完整文件。</p>
+          {% endif %}
           {% if paper.defer_reason %}
           <span class="badge badge-warning">{{ '待下载' if paper.defer_reason == 'cooldown_hint' else '延期' }}</span>
           <p>{{ {'daily_limit': '当日下载总额已用完', 'publisher_limit': '当日出版社下载额度已用完',
@@ -95,6 +102,7 @@
           </label>
           <button type="submit" class="btn btn-primary">上传 PDF</button>
           {% endif %}
+          <progress max="100" value="0" aria-label="PDF 上传进度" hidden></progress>
           <p class="text-muted" role="status" aria-live="polite" hidden></p>
         </form>
         {% else %}

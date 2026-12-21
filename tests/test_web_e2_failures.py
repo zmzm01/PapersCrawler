@@ -10,8 +10,10 @@ from starlette.requests import Request
 
 from db.database import DatabaseClient
 from web import app as web_app
+from web import shared
+from web.routes import e2
 
-PDF = b"%PDF-1.7\ntest document"
+PDF = b"%PDF-1.7\ntest document\n%%EOF\n"
 
 
 async def _request(method, url, *, content=b"", headers=None):
@@ -55,14 +57,14 @@ def e2_queue(tmp_path, monkeypatch):
     """Build representative current and historical E2 records."""
     database_path = tmp_path / "papers.db"
     output_dir = tmp_path / "mineru_output"
-    monkeypatch.setattr(web_app, "DB_PATH", database_path)
-    monkeypatch.setattr(web_app, "MINERU_OUTPUT_DIR", output_dir)
-    monkeypatch.setattr(web_app, "E2_PAGE_SIZE", 2)
+    monkeypatch.setattr(shared, "DB_PATH", database_path)
+    monkeypatch.setattr(e2, "MINERU_OUTPUT_DIR", output_dir)
+    monkeypatch.setattr(e2, "E2_PAGE_SIZE", 2)
 
     async def run_inline(function, *args):
         return function(*args)
 
-    monkeypatch.setattr(web_app, "run_in_threadpool", run_inline)
+    monkeypatch.setattr(e2, "run_in_threadpool", run_inline)
     with DatabaseClient(database_path) as database:
         database.init_db_papers()
         database.conn.executemany(
@@ -147,7 +149,7 @@ def test_upload_queues_pdf_and_rejects_duplicate(e2_queue):
     assert destination.read_bytes() == PDF
     assert _parse_state(database_path, 1) == ("pending", None, None)
     assert "Upload Paper" not in client.get("/e2-failures?search=Upload").text
-    assert client.post(endpoint, content=PDF + b"different", headers=headers).status_code == 409
+    assert client.post(endpoint, content=PDF.replace(b"test", b"different"), headers=headers).status_code == 409
     assert destination.read_bytes() == PDF
 
 
@@ -178,14 +180,14 @@ def test_upload_size_and_disk_error_preserve_failed_state(e2_queue, monkeypatch)
     client, database_path, _ = e2_queue
     endpoint = "/api/e2-failures/1/pdf"
     headers = {"Content-Type": "application/pdf", "X-Confirm-DOI": "yes"}
-    monkeypatch.setattr(web_app, "PDF_UPLOAD_LIMIT", len(PDF) - 1)
+    monkeypatch.setattr(e2, "PDF_UPLOAD_LIMIT", len(PDF) - 1)
     assert client.post(endpoint, content=PDF, headers=headers).status_code == 413
-    monkeypatch.setattr(web_app, "PDF_UPLOAD_LIMIT", len(PDF))
+    monkeypatch.setattr(e2, "PDF_UPLOAD_LIMIT", len(PDF))
 
     def write_error(*args):
         raise OSError("test filesystem failure")
 
-    monkeypatch.setattr(web_app, "store_pdf_if_missing", write_error)
+    monkeypatch.setattr(e2, "store_pdf_if_missing", write_error)
     with pytest.raises(OSError, match="test filesystem failure"):
         client.post(endpoint, content=PDF, headers=headers)
     assert _parse_state(database_path, 1)[:2] == ("failed", "PDF 403")
@@ -220,19 +222,74 @@ def test_unknown_and_conflicting_doi(e2_queue, monkeypatch):
     client, path, output = e2_queue
     endpoint = "/api/e2-failures/1/pdf"
     headers = {"Content-Type": "application/pdf"}
-    monkeypatch.setattr(web_app, "_pdf_identity", lambda *_: "unknown")
+    monkeypatch.setattr(e2, "_pdf_identity", lambda *_: "unknown")
     assert client.post(endpoint, content=PDF, headers=headers).status_code == 428
-    monkeypatch.setattr(web_app, "_pdf_identity", lambda *_: "mismatch")
+    monkeypatch.setattr(e2, "_pdf_identity", lambda *_: "mismatch")
     headers["X-Confirm-DOI"] = "yes"
     assert client.post(endpoint, content=PDF, headers=headers).status_code == 422
     assert _parse_state(path, 1)[:2] == ("failed", "PDF 403")
     assert not list(output.rglob("paper.pdf"))
     with DatabaseClient(path) as db:
         assert db.conn.execute("SELECT COUNT(*) FROM e2_events").fetchone()[0] == 0
-    monkeypatch.setattr(web_app, "_pdf_identity", lambda *_: "matched")
+    monkeypatch.setattr(e2, "_pdf_identity", lambda *_: "matched")
     headers.pop("X-Confirm-DOI")
     assert client.post(endpoint, content=PDF, headers=headers).status_code == 200
     with DatabaseClient(path) as db:
         assert [row[0] for row in db.conn.execute(
             "SELECT action FROM e2_events ORDER BY id"
         )] == ["manual", "identity"]
+
+
+def test_page_locations_use_one_query(e2_queue):
+    """Batch mixed-case keys while preserving priority and filtering sources."""
+    _, database_path, _ = e2_queue
+    with DatabaseClient(database_path) as database:
+        database.conn.executemany(
+            """INSERT INTO paper_fulltext_locations
+               (doi, url, source, is_oa, priority, discovered_at)
+               VALUES ('10.test/mixed', ?, ?, ?, ?, 'today')""",
+            [
+                ("later", "openalex", 1, 20),
+                ("first", "openalex", 1, 1),
+                ("closed", "openalex", 0, 2),
+                ("other", "publisher", 1, 3),
+            ],
+        )
+        statements = []
+        database.conn.set_trace_callback(statements.append)
+        assert database.get_openalex_locations_for_page([]) == {}
+        locations = database.get_openalex_locations_for_page(
+            ["10.test/Mixed", "10.test/empty", "10.1234/first#part"]
+        )
+        assert len(statements) == 1
+        assert [row["url"] for row in locations["10.test/Mixed"]] == ["first", "later"]
+        assert not locations["10.test/empty"]
+        assert len(locations["10.1234/first#part"]) == 1
+
+
+def test_large_upload_survives_shared_descriptor(e2_queue, monkeypatch):
+    """A child process consuming the descriptor must not truncate a replacement."""
+    import os
+
+    client, database_path, output_dir = e2_queue
+    endpoint = "/api/e2-failures/1/pdf"
+    headers = {"Content-Type": "application/pdf", "X-Confirm-DOI": "yes"}
+    destination = output_dir / "10.1234_first#part" / "paper.pdf"
+    destination.parent.mkdir(parents=True)
+    partial = b"%PDF-1.7\nstartxref\n0\n%%EOF\n".ljust(4096, b"x")
+    destination.write_bytes(partial)
+    assert "本地 PDF 未通过首尾检查" in client.get("/e2-failures?search=Upload").text
+    assert client.post(endpoint, content=partial, headers=headers).status_code == 422
+    assert _parse_state(database_path, 1)[:2] == ("failed", "PDF 403")
+    assert destination.read_bytes() == partial
+
+    def consume_descriptor(*args, stdin, stdout, **kwargs):
+        descriptor = stdin.fileno()
+        assert os.read(descriptor, 5) == b"%PDF-"
+        os.lseek(descriptor, 0, os.SEEK_END)
+        stdout.write(b"DOI: 10.1234/first#part")
+
+    monkeypatch.setattr("web.pdf_identity.subprocess.run", consume_descriptor)
+    complete = partial + b"x" * (1024 * 1024) + b"\n%%EOF\n"
+    assert client.post(endpoint, content=complete, headers=headers).status_code == 200
+    assert destination.read_bytes() == complete

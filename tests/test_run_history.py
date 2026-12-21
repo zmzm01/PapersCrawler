@@ -10,6 +10,7 @@ from db.database import DatabaseClient
 from pipeline import runner
 from pipeline.run_history import RunHistoryCapture, list_runs, save_run
 from web import app as web_app
+from web import shared
 
 
 def _insert(database, doi):
@@ -73,7 +74,14 @@ def test_history_is_connection_local_and_idempotent(tmp_path, monkeypatch):
     assert page["has_more"]
     assert len(list_runs(path, mode="daily")["runs"]) == 1
     assert "private text" not in json.dumps(list_runs(path))
-    monkeypatch.setattr(web_app, "DB_PATH", path)
+    monkeypatch.setattr(shared, "DB_PATH", path)
+
+    # Match the WebUI ASGI tests on runners without worker-thread wakeups.
+    async def inline(function, *args, **kwargs):
+        return function(*args, **kwargs)
+
+    monkeypatch.setattr("anyio.to_thread.run_sync", inline)
+
     async def check_endpoint():
         async with AsyncClient(transport=ASGITransport(app=web_app.app),
                                base_url="http://testserver") as client:

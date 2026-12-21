@@ -1,14 +1,16 @@
 """Integration tests for the manual relevance review WebUI."""
 
-import asyncio
 import html
-import importlib
+import json
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
 
 from starlette.requests import Request
 
 from db.database import DatabaseClient, FetchStatus
-
-web_app = importlib.import_module("web.app")
+from web import app as web_app
+from web import shared
+from web.routes import reviews
 
 
 def _seed_review_paper(
@@ -63,22 +65,23 @@ def test_manual_review_queue_and_detail_render(tmp_path, monkeypatch):
     data_dir = tmp_path / "data"
     data_dir.mkdir()
     doi = _seed_review_paper(database_path, data_dir)
-    monkeypatch.setattr(web_app, "DB_PATH", database_path)
-    monkeypatch.setattr(web_app, "DATA_DIR", data_dir)
+    with DatabaseClient(database_path) as database:
+        database.conn.execute("UPDATE papers SET pdf_url = ?", ("file:///invalid.pdf",))
+        database.conn.commit()
+    monkeypatch.setattr(shared, "DB_PATH", database_path)
+    monkeypatch.setattr(reviews, "DATA_DIR", data_dir)
 
-    queue_response = asyncio.run(
-        web_app.relevance_review_page(_make_request("/relevance-review"))
-    )
-    detail_response = asyncio.run(
-        web_app.relevance_review_detail(
-            _make_request(f"/relevance-review/{doi}"), doi,
-        )
+    queue_response = web_app.relevance_review_page(_make_request("/relevance-review"))
+    detail_response = web_app.relevance_review_detail(
+        _make_request(f"/relevance-review/{doi}"), doi,
     )
 
     assert queue_response.status_code == 200
     assert "Web Review Paper" in queue_response.body.decode()
     assert detail_response.status_code == 200
     assert "Full text evidence" in detail_response.body.decode()
+    assert "file:///invalid.pdf" not in detail_response.body.decode()
+    assert "https://example.com/paper" in detail_response.body.decode()
 
 
 def test_manual_review_post_appends_audit_record(tmp_path, monkeypatch):
@@ -87,17 +90,17 @@ def test_manual_review_post_appends_audit_record(tmp_path, monkeypatch):
     data_dir = tmp_path / "data"
     data_dir.mkdir()
     doi = _seed_review_paper(database_path, data_dir)
-    monkeypatch.setattr(web_app, "DB_PATH", database_path)
-    monkeypatch.setattr(web_app, "DATA_DIR", data_dir)
+    monkeypatch.setattr(shared, "DB_PATH", database_path)
+    monkeypatch.setattr(reviews, "DATA_DIR", data_dir)
 
-    response = asyncio.run(web_app.save_relevance_review(
+    response = web_app.save_relevance_review(
         web_app.RelevanceReviewPayload(
             doi=doi,
             decision="A",
             reviewer="alice",
             notes="正文证据支持直接相关",
         )
-    ))
+    )
 
     assert response.status_code == 200
     assert response.body == b'{"ok":true,"review_id":1}'
@@ -123,29 +126,34 @@ def test_screen_audit_renders_and_saves_without_production_override(
             "predicted_reason": "old screen rejection",
             "predicted_model": None,
         }])
-    monkeypatch.setattr(web_app, "DB_PATH", database_path)
-    monkeypatch.setattr(web_app, "DATA_DIR", data_dir)
+    monkeypatch.setattr(shared, "DB_PATH", database_path)
+    monkeypatch.setattr(reviews, "DATA_DIR", data_dir)
 
-    queue_response = asyncio.run(web_app.relevance_review_page(
+    queue_response = web_app.relevance_review_page(
         _make_request("/relevance-review"),
         scope="screen-audit", cohort="legacy-d-200",
-    ))
-    detail_response = asyncio.run(web_app.relevance_review_detail(
+    )
+    detail_response = web_app.relevance_review_detail(
         _make_request(f"/relevance-review/{doi}"), doi,
         scope="screen-audit", cohort="legacy-d-200",
-    ))
-    save_response = asyncio.run(web_app.save_relevance_review(
+    )
+    save_response = web_app.save_relevance_review(
         web_app.RelevanceReviewPayload(
-            doi=doi, decision="B", notes="漏检", reviewer="alice",
+            doi=doi, decision="B", notes="漏检", reviewer="alice", expected_review_id=0,
             scope="screen-audit", cohort="legacy-d-200",
         )
-    ))
+    )
 
     assert "随机 D 抽查" in queue_response.body.decode()
     detail_html = detail_response.body.decode()
     assert "old screen rejection" in detail_html
     assert "Full text evidence" not in detail_html
     assert save_response.status_code == 200
+    stale = web_app.RelevanceReviewPayload(
+        doi=doi, decision="C", scope="screen-audit", cohort="legacy-d-200",
+        expected_review_id=0,
+    )
+    assert web_app.save_relevance_review(stale).status_code == 409
     with DatabaseClient(database_path) as database:
         assert database.count_relevance_audit_queue(
             "legacy-d-200", "reviewed",
@@ -166,15 +174,15 @@ def test_random_review_redirect_preserves_scope(tmp_path, monkeypatch):
         database.register_relevance_audit_cohort("legacy-d-200", [{
             "doi": doi, "predicted_category": "D",
         }])
-    monkeypatch.setattr(web_app, "DB_PATH", database_path)
+    monkeypatch.setattr(shared, "DB_PATH", database_path)
 
-    response = asyncio.run(web_app.random_relevance_review(
+    response = web_app.random_relevance_review(
         scope="screen-audit", cohort="legacy-d-200",
         return_to=(
             "/relevance-review?scope=screen-audit&cohort=legacy-d-200"
             "&status=reviewed&search=laser"
         ),
-    ))
+    )
 
     assert response.status_code == 303
     location = response.headers["location"]
@@ -195,14 +203,14 @@ def test_review_links_encode_doi_and_preserve_filters(tmp_path, monkeypatch):
             doi, "A", "[]", "medium", "different screen result",
             FetchStatus.SUCCESS.value, "2026-08-20",
         )
-    monkeypatch.setattr(web_app, "DB_PATH", database_path)
-    monkeypatch.setattr(web_app, "DATA_DIR", data_dir)
+    monkeypatch.setattr(shared, "DB_PATH", database_path)
+    monkeypatch.setattr(reviews, "DATA_DIR", data_dir)
 
-    queue_response = asyncio.run(web_app.relevance_review_page(
+    queue_response = web_app.relevance_review_page(
         _make_request("/relevance-review"), status="all", category="B",
         confidence="medium", disagreement=True, search="review",
         sort="summary", page=1, per_page=100,
-    ))
+    )
     body = html.unescape(queue_response.body.decode())
 
     assert "/relevance-review/10.0000/review%3Fsource%3Dui%23item?" in body
@@ -220,14 +228,14 @@ def test_review_links_encode_doi_and_preserve_filters(tmp_path, monkeypatch):
         "/relevance-review?scope=fulltext&status=all&category=B"
         "&confidence=medium&disagreement=True&search=review&sort=summary"
     )
-    detail_response = asyncio.run(web_app.relevance_review_detail(
+    detail_response = web_app.relevance_review_detail(
         _make_request(f"/relevance-review/{doi}"), doi, return_to=return_to,
-    ))
+    )
     detail_body = html.unescape(detail_response.body.decode())
     assert f'href="{return_to}"' in detail_body
-    assert "const randomReviewUrl" in detail_body
+    assert 'data-next-url="/relevance-review/random?' in detail_body
     assert "Ctrl Enter" in detail_body
-    assert "submitButtons.forEach" in detail_body
+    assert 'data-review-id="0"' in detail_body
 
 
 def test_papers_summary_filter_queries_before_pagination(tmp_path, monkeypatch):
@@ -248,15 +256,85 @@ def test_papers_summary_filter_queries_before_pagination(tmp_path, monkeypatch):
             "10.0000/web-pending", "B", "[]", "medium", "reason",
             FetchStatus.SUCCESS.value, "2026-08-20", basis="fulltext",
         )
-    monkeypatch.setattr(web_app, "DB_PATH", database_path)
-    monkeypatch.setattr(web_app, "DATA_DIR", data_dir)
+    monkeypatch.setattr(shared, "DB_PATH", database_path)
+    monkeypatch.setattr(reviews, "DATA_DIR", data_dir)
 
-    response = asyncio.run(web_app.papers_page(
+    response = web_app.papers_page(
         _make_request("/papers?category=all&has_summary=true"),
-        category="all", has_summary=True,
-    ))
+        category="all", has_summary=True, search="web Journal", page=10**25,
+    )
 
     body = response.body.decode()
     assert response.status_code == 200
     assert "Web Review Paper" in body
     assert "Pending Summary Paper" not in body
+
+
+def test_review_preview_character_limit(tmp_path, monkeypatch):
+    """Keep the last allowed Unicode character and exclude the remainder."""
+    database_path = tmp_path / "papers.db"
+    doi = _seed_review_paper(database_path, tmp_path)
+    monkeypatch.setattr(shared, "DB_PATH", database_path)
+    monkeypatch.setattr(reviews, "DATA_DIR", tmp_path)
+    path = tmp_path / "mineru_output/web-review/full.md"
+    path.write_text("文" * 199_999 + "末尾", encoding="utf-8")
+    response = web_app.relevance_review_detail(
+        _make_request(f"/relevance-review/{doi}"), doi,
+    )
+    assert response.context["fulltext"] == "文" * 199_999 + "末"
+
+
+def test_concurrent_review_saves_and_retries(tmp_path, monkeypatch):
+    """Serialize stale tabs, accept identical retries and allow intentional edits."""
+    database_path = tmp_path / "papers.db"
+    doi = _seed_review_paper(database_path, tmp_path)
+    monkeypatch.setattr(shared, "DB_PATH", database_path)
+    ready = Barrier(2)
+
+    def submit(decision):
+        ready.wait(timeout=5)
+        return web_app.save_relevance_review(web_app.RelevanceReviewPayload(
+            doi=doi, decision=decision, expected_review_id=0,
+        ))
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        responses = list(pool.map(submit, ["A", "B"]))
+    assert sorted(response.status_code for response in responses) == [200, 409]
+    with DatabaseClient(database_path) as database:
+        latest = database.get_relevance_review_detail(doi)
+    retry = web_app.save_relevance_review(web_app.RelevanceReviewPayload(
+        doi=doi, decision=latest["review_decision"], expected_review_id=0,
+    ))
+    assert json.loads(retry.body) == {
+        "ok": True, "review_id": latest["review_id"], "unchanged": True,
+    }
+    edit = web_app.save_relevance_review(web_app.RelevanceReviewPayload(
+        doi=doi, decision="C", expected_review_id=latest["review_id"],
+    ))
+    assert edit.status_code == 200
+    with DatabaseClient(database_path) as database:
+        assert database.conn.execute("SELECT COUNT(*) FROM relevance_reviews").fetchone()[0] == 2
+        assert database.get_relevance_review_detail(doi)["review_decision"] == "C"
+
+
+def test_paper_search_literal_terms_and_pagination(tmp_path, monkeypatch):
+    """Match terms across fields, treat SQL wildcards literally and stabilize ties."""
+    monkeypatch.setattr(shared, "DB_PATH", tmp_path / "papers.db")
+    with shared.open_database() as database:
+        for index in range(52):
+            database.insert_rss_basicinfo(
+                f"10.1234/item-{index}", f"Laser {index} 10%_test", "https://example.org",
+                "Optics", "Example Press", "2026-12-21",
+            )
+        filters = {"category_filter": "all", "search": "OPTICS 10%_test press item-"}
+        assert database.get_papers_count(**filters) == 52
+        assert database.get_papers_count(search="10%_other") == 0
+        assert database.get_papers_count(search="10%test") == 0
+        first = database.get_papers(limit=50, **filters)
+        assert first[0]["doi"] == "10.1234/item-51"
+    page = web_app.papers_page(
+        _make_request("/papers"), search=filters["search"], category="all",
+        page=10**30, per_page=50,
+    )
+    assert page.context["page"] == 2
+    assert [row["doi"] for row in page.context["papers"]] == ["10.1234/item-1", "10.1234/item-0"]

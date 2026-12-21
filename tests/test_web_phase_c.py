@@ -9,18 +9,19 @@ from parsel import Selector
 
 from db.database import DatabaseClient
 from web import app as web_app
-from web import phase_c
+from web import phase_c, shared
+from web.routes import phase_c as phase_c_routes
 
 
 def test_phase_c_manual_center(tmp_path, monkeypatch):
     """Validate scope, preview, cooldown, guarded saves and repeat requests."""
     path = tmp_path / "queue.db"
-    monkeypatch.setattr(web_app, "DB_PATH", path)
-    monkeypatch.setattr(web_app, "load_publishers", lambda: [{"publisher": "science"}])
+    monkeypatch.setattr(shared, "DB_PATH", path)
+    monkeypatch.setattr(phase_c_routes, "load_publishers", lambda: [{"publisher": "science"}])
     async def inline(function, *args, **kwargs):
         return function(*args, **kwargs)
 
-    monkeypatch.setattr(web_app, "run_in_threadpool", inline)
+    monkeypatch.setattr(phase_c_routes, "run_in_threadpool", inline)
     monkeypatch.setattr("fastapi.routing.run_in_threadpool", inline)
     runner = Mock()
     monkeypatch.setattr(phase_c.subprocess, "run", runner)

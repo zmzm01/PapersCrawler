@@ -81,8 +81,7 @@
       for (const control of [edit, save, file, abstract, pdf]) control.disabled = busy || done;
     }
     function message(text, error = false) {
-      status.classList.toggle('error', error);
-      status.textContent = text;
+      setFeedback(status, text, error ? 'error' : 'info');
     }
     async function submit(action, body) {
       if (busy || done) return;

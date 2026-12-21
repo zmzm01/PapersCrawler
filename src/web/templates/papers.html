@@ -9,10 +9,15 @@
   </div>
 </header>
 
-<div class="papers-toolbar" role="group" aria-label="论文筛选">
+<form id="paper-filters" class="papers-toolbar" action="/papers" method="get" aria-label="论文筛选">
+  <label class="toolbar-field">
+    标题、DOI、期刊或出版社
+    <input class="review-input" type="search" name="search" maxlength="300"
+           value="{{ search }}" placeholder="多个关键词用空格分隔">
+  </label>
   <label class="toolbar-field">
     <span data-i18n="papers.category_label">有效分类</span>
-    <select id="category-select" onchange="changeCategory()" aria-label="有效分类">
+    <select id="category-select" name="category" aria-label="有效分类">
     <option value="a" {% if category_filter == 'a' %}selected{% endif %} data-i18n="papers.category_a">A Only</option>
     <option value="b" {% if category_filter == 'b' %}selected{% endif %} data-i18n="papers.category_b">B Only</option>
     <option value="ab" {% if category_filter == 'ab' %}selected{% endif %} data-i18n="papers.category_ab">A/B Only</option>
@@ -21,17 +26,19 @@
   </label>
   <label class="toolbar-field">
     <span data-i18n="papers.sort_label">排序</span>
-    <select id="sort-select" onchange="changeSort()" aria-label="排序方式">
+    <select id="sort-select" name="sort" aria-label="排序方式">
     <option value="created" {% if sort_by == 'created' %}selected{% endif %} data-i18n="papers.sort_created">Created Date</option>
     <option value="published" {% if sort_by == 'published' %}selected{% endif %} data-i18n="papers.sort_published">Published Date</option>
     <option value="summary" {% if sort_by == 'summary' %}selected{% endif %} data-i18n="papers.sort_summary">Summary Date</option>
     </select>
   </label>
   <label class="summary-filter-label toolbar-check">
-    <input type="checkbox" id="summary-only" {% if has_summary_filter %}checked{% endif %} onchange="changeSummaryFilter()">
+    <input type="checkbox" id="summary-only" {% if has_summary_filter %}checked{% endif %} name="has_summary">
     <span data-i18n="papers.has_summary">已生成总结</span>
   </label>
-</div>
+  <button class="btn btn-primary" type="submit">搜索</button>
+  <a class="btn btn-link" href="/papers">重置</a>
+</form>
 
 {% if sort_by == 'published' %}
 <div class="alert alert-warning">
@@ -51,8 +58,7 @@
       <th data-i18n="papers.date">Date</th>
       <th data-i18n="papers.title_col">Title</th>
       <th data-i18n="papers.journal">Journal</th>
-      <th data-i18n="papers.relevance">LLM</th>
-      <th data-i18n="papers.doi">DOI</th>
+      <th data-i18n="papers.relevance">有效分类</th>
     </tr>
   </thead>
   <tbody>
@@ -64,7 +70,12 @@
         {% else %}{{ (p.paperdate_page or p.paperdate_crossref or p.paperdate_rss or '—')[:10] }}
         {% endif %}
       </td>
-      <td class="td-title" data-label="标题" data-label-i18n="papers.title_col">{{ p.title or '—' }}</td>
+      <td class="td-title" data-label="标题" data-label-i18n="papers.title_col">
+        <strong>{{ p.title or '—' }}</strong>
+        {% if p.doi %}
+        <a href="https://doi.org/{{ p.doi | urlencode }}" target="_blank" rel="noopener noreferrer">{{ p.doi }}</a>
+        {% endif %}
+      </td>
       <td data-label="期刊" data-label-i18n="papers.journal">{{ p.journal or '—' }}</td>
       <td data-label="相关性" data-label-i18n="papers.relevance">
         {% if p.llm_relevance_status == 'success' %}
@@ -89,72 +100,29 @@
         <span class="badge badge-pending" data-i18n="papers.pending">Pending</span>
         {% endif %}
       </td>
-      <td class="td-doi" data-label="DOI" data-label-i18n="papers.doi"><code>{{ p.doi or '—' }}</code></td>
     </tr>
     {% endfor %}
   </tbody>
 </table>
 
-{% set total_pages = ((total_count + per_page - 1) // per_page) if per_page > 0 else 1 %}
-{% if total_pages < 1 %}{% set total_pages = 1 %}{% endif %}
-{% if page > total_pages %}{% set page = total_pages %}{% endif %}
 <div class="papers-pagination">
   <span class="page-info" data-i18n="papers.page_info" data-i18n-vars='{"total": {{ total_count }}, "page": {{ page }}, "pages": {{ total_pages }} }'>
     共 {{ total_count }} 篇 · 第 {{ page }} / {{ total_pages }} 页
   </span>
   <label class="page-size-label">
     <span data-i18n="papers.per_page">每页</span>
-    <select id="per-page-select" onchange="changePerPage()">
+    <select id="per-page-select" form="paper-filters" name="per_page">
       <option value="50" {% if per_page == 50 %}selected{% endif %}>50</option>
       <option value="100" {% if per_page == 100 %}selected{% endif %}>100</option>
       <option value="200" {% if per_page == 200 %}selected{% endif %}>200</option>
     </select>
   </label>
-  <button class="btn btn-sm" id="page-prev" {% if page <= 1 %}disabled{% endif %} onclick="goPage({{ page - 1 }})">
+  <button class="btn btn-sm" id="page-prev" {% if page <= 1 %}disabled{% endif %} type="submit" form="paper-filters" name="page" value="{{ page - 1 }}">
     <i class="fa-solid fa-chevron-left"></i> <span data-i18n="papers.prev">上一页</span>
   </button>
-  <button class="btn btn-sm" id="page-next" {% if page >= total_pages %}disabled{% endif %} onclick="goPage({{ page + 1 }})">
+  <button class="btn btn-sm" id="page-next" {% if page >= total_pages %}disabled{% endif %} type="submit" form="paper-filters" name="page" value="{{ page + 1 }}">
     <span data-i18n="papers.next">下一页</span> <i class="fa-solid fa-chevron-right"></i>
   </button>
 </div>
-
-<script>
-function _urlWithParams(updates) {
-  const params = new URLSearchParams(window.location.search);
-  for (const [k, v] of Object.entries(updates)) {
-    if (v === null || v === undefined || v === '') {
-      params.delete(k);
-    } else {
-      params.set(k, v);
-    }
-  }
-  const qs = params.toString();
-  return '/papers' + (qs ? '?' + qs : '');
-}
-
-function changeSort() {
-  const val = document.getElementById('sort-select').value;
-  window.location.href = _urlWithParams({sort: val, page: ''});
-}
-
-function changeCategory() {
-  const val = document.getElementById('category-select').value;
-  window.location.href = _urlWithParams({category: val, page: ''});
-}
-
-function changePerPage() {
-  const val = document.getElementById('per-page-select').value;
-  window.location.href = _urlWithParams({per_page: val, page: ''});
-}
-
-function changeSummaryFilter() {
-  const enabled = document.getElementById('summary-only').checked;
-  window.location.href = _urlWithParams({has_summary: enabled ? 'true' : '', page: ''});
-}
-
-function goPage(p) {
-  if (p < 1) p = 1;
-  window.location.href = _urlWithParams({page: p});
-}
-</script>
+<script src="/static/js/papers.js" defer></script>
 {% endblock %}

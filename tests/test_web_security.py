@@ -1,7 +1,7 @@
 """Security tests for read-only Web UI file handling."""
 
 
-from web.app import _is_report_path_in_directory
+from web.shared import _is_report_path_in_directory
 
 
 def test_report_path_allows_file_inside_report_directory(tmp_path):

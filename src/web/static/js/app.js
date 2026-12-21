@@ -11,12 +11,11 @@ const I18N = {
     'nav.quality': '来源质量',
     'nav.report': '报告',
     'nav.review': '人工审核',
-    'modal.confirm': '确认',
-    'modal.cancel': '取消',
 
     'pipeline.success': '成功',
     'pipeline.failed': '失败',
     'pipeline.skipped': '跳过',
+    'pipeline.pending': '待处理',
 
     'papers.title': '论文',
     'papers.intro': '浏览已收集论文，并按有效分类和处理状态筛选。',
@@ -24,7 +23,7 @@ const I18N = {
     'papers.sort_created': '入库日期',
     'papers.sort_published': '发表日期',
     'papers.sort_summary': '总结生成时间',
-    'papers.relevance': 'LLM',
+    'papers.relevance': '有效分类',
     'papers.skipped': '已跳过',
     'papers.pending': '待处理',
     'papers.title_col': '标题',
@@ -58,13 +57,13 @@ const I18N = {
     'dashboard.pending_report': '待报告 (A/B)',
     'dashboard.publishers': '出版社',
     'dashboard.phase_charts': '流水线状态',
-    'dashboard.phase_hint': '成功 / 失败 / 跳过',
+    'dashboard.phase_hint': '各阶段状态占比',
     'dashboard.loading': '正在读取状态…',
     'dashboard.load_error': '暂时无法读取状态，请稍后重试。',
     'dashboard.empty': '暂无可展示的数据。',
     'dashboard.breakdown_title': '失败 / 跳过原因',
     'dashboard.weekly_title': '近 7 日收集趋势',
-    'dashboard.weekly_hint': '按入库日期',
+    'dashboard.weekly_hint': '按日入库量 · 统一刻度',
     'dashboard.weekly_loading': '加载中...',
     'dashboard.weekly_error': '暂时无法读取趋势，请稍后重试。',
     'dashboard.weekly_reportable': '可报告',
@@ -80,12 +79,11 @@ const I18N = {
     'nav.quality': 'Source Quality',
     'nav.report': 'Report',
     'nav.review': 'Manual Review',
-    'modal.confirm': 'Confirm',
-    'modal.cancel': 'Cancel',
 
     'pipeline.success': 'Success',
     'pipeline.failed': 'Failed',
     'pipeline.skipped': 'Skipped',
+    'pipeline.pending': 'Pending',
 
     'papers.title': 'Papers',
     'papers.intro': 'Browse collected papers and filter them by effective category or processing status.',
@@ -93,7 +91,7 @@ const I18N = {
     'papers.sort_created': 'Created Date',
     'papers.sort_published': 'Published Date',
     'papers.sort_summary': 'Summary Date',
-    'papers.relevance': 'LLM',
+    'papers.relevance': 'Category',
     'papers.skipped': 'Skipped',
     'papers.pending': 'Pending',
     'papers.title_col': 'Title',
@@ -127,13 +125,13 @@ const I18N = {
     'dashboard.pending_report': 'Pending Report (A/B)',
     'dashboard.publishers': 'Publishers',
     'dashboard.phase_charts': 'Pipeline Status',
-    'dashboard.phase_hint': 'Success / Failed / Skipped',
+    'dashboard.phase_hint': 'Share by status',
     'dashboard.loading': 'Reading current status…',
     'dashboard.load_error': 'Status is temporarily unavailable. Please try again shortly.',
     'dashboard.empty': 'There is no data to display yet.',
     'dashboard.breakdown_title': 'Failed / Skipped reasons',
     'dashboard.weekly_title': 'Weekly Collection (Last 7 Days)',
-    'dashboard.weekly_hint': 'By intake date',
+    'dashboard.weekly_hint': 'Daily intake · shared scale',
     'dashboard.weekly_loading': 'Loading...',
     'dashboard.weekly_error': 'The trend is temporarily unavailable. Please try again shortly.',
     'dashboard.weekly_reportable': 'Reportable',
@@ -198,73 +196,19 @@ function switchLanguage(lang) {
   if (btn) btn.textContent = currentLang === 'zh' ? 'EN' : '中';
 }
 
-// ── Modal ─────────────────────────────────────────────────────────────────────
-
-let modalCallback = null;
-
-function showModal(title, bodyHTML, confirmText, callback) {
-  document.getElementById('modal-title').textContent = title;
-  document.getElementById('modal-body').innerHTML = bodyHTML;
-  document.getElementById('modal-confirm').textContent =
-    confirmText || getI18n('modal.confirm') || 'Confirm';
-  document.getElementById('modal-overlay').style.display = 'flex';
-  modalCallback = callback;
-}
-
-function closeModal() {
-  document.getElementById('modal-overlay').style.display = 'none';
-  modalCallback = null;
-}
-
-document.getElementById('modal-confirm')?.addEventListener('click', function() {
-  if (modalCallback) modalCallback();
-  closeModal();
-});
-
-// ── Toast notifications ─────────────────────────────────────────────────────
-
-function _getToastContainer() {
-  let container = document.getElementById('toast-container');
-  if (!container) {
-    container = document.createElement('div');
-    container.id = 'toast-container';
-    container.className = 'toast-container';
-    document.body.appendChild(container);
-  }
-  return container;
-}
-
-function showToast(message, actions) {
-  const container = _getToastContainer();
-  const toast = document.createElement('div');
-  toast.className = 'toast';
-  const messageEl = document.createElement('div');
-  messageEl.className = 'toast-message';
-  messageEl.textContent = message;
-  toast.appendChild(messageEl);
-  if (actions && actions.length) {
-    const actionsEl = document.createElement('div');
-    actionsEl.className = 'toast-actions';
-    actions.forEach(action => {
-      const a = document.createElement('a');
-      a.href = action.href;
-      a.textContent = action.text;
-      a.className = action.primary ? 'btn btn-sm btn-primary' : 'btn btn-sm btn-secondary';
-      a.addEventListener('click', () => toast.remove());
-      actionsEl.appendChild(a);
-    });
-    toast.appendChild(actionsEl);
-  }
-  container.appendChild(toast);
-  setTimeout(() => {
-    toast.style.animation = 'toast-out 0.2s ease-in forwards';
-    toast.addEventListener('animationend', () => toast.remove());
-  }, 8000);
+// Keep feedback next to the action, including during multi-file uploads.
+function setFeedback(element, message, state = 'info') {
+  element.textContent = message;
+  element.dataset.feedback = state;
+  element.hidden = !message;
 }
 
 // ── Init ──────────────────────────────────────────────────────────────────────
 
 document.addEventListener('DOMContentLoaded', () => {
+  document.getElementById('lang-toggle')?.addEventListener('click', () => {
+    switchLanguage(currentLang === 'zh' ? 'en' : 'zh');
+  });
   const navToggle = document.getElementById('nav-toggle');
   const sidebar = document.querySelector('.sidebar');
   if (navToggle && sidebar) {
