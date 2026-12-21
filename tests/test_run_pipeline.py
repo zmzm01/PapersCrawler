@@ -21,6 +21,8 @@ from datetime import datetime
 from pathlib import Path
 from unittest.mock import call, patch
 
+import pytest
+
 # 项目根目录
 ROOT = Path(__file__).resolve().parent.parent
 # 确保 tools/ 可导入（namespace package）
@@ -61,28 +63,19 @@ def _run_cli(script: str, args: list[str]) -> subprocess.CompletedProcess:
     )
 
 
-def _create_temp_report(filename: str, content: str = "# Test Report") -> Path:
-    """在 AUTO_REPORT_DIR 下创建临时报告文件。
+@pytest.fixture
+def isolated_report(tmp_path, monkeypatch):
+    """Keep the report CLI and its database migrations inside a temporary directory."""
+    import config
+    from tools import send_report
 
-    Parameters
-    ----------
-    filename : str
-        报告文件名。
-    content : str, optional
-        文件内容。
-
-    Returns
-    -------
-    Path
-        创建的文件的完整路径。
-    """
-    # 导入 config 前确保 src/ 在 sys.path 中
-    sys.path.insert(0, str(ROOT / "src"))
-    from config import AUTO_REPORT_DIR
-    AUTO_REPORT_DIR.mkdir(parents=True, exist_ok=True)
-    report_path = AUTO_REPORT_DIR / filename
-    report_path.write_text(content, encoding="utf-8")
-    return report_path
+    monkeypatch.setattr(config, "DB_PATH", tmp_path / "papers.db")
+    monkeypatch.setattr(send_report, "AUTO_REPORT_DIR", tmp_path / "auto")
+    monkeypatch.setattr(send_report, "USER_REPORT_DIR", tmp_path / "user")
+    send_report.AUTO_REPORT_DIR.mkdir()
+    report = send_report.AUTO_REPORT_DIR / "report_test.md"
+    report.write_text("# Test Report", encoding="utf-8")
+    return report
 
 
 # ===================================================================
@@ -251,55 +244,33 @@ def test_send_report_missing_file_exit_code_2():
     assert "not found" in combined
 
 
-def test_send_report_calls_phase_h_email_with_correct_args():
-    """发送命令应调用 phase_h_email，并传递正确的 report_path 和 to_addrs."""
-    report_name = "test_send_report_dry_run.md"
-    temp_path = _create_temp_report(report_name)
+def test_send_report_calls_phase_h_email_with_correct_args(isolated_report):
+    """The CLI passes the report and explicitly selected recipients to Phase H."""
+    from tools import send_report
 
-    try:
-        with patch("tools.send_report.phase_h_email") as mock_email:
-            import tools.send_report
-            tools.send_report.main([
-                "--report", report_name,
-                "--recipients", "a@x.com,b@y.com",
-                "--log-level", "DEBUG",
-            ])
+    with patch.object(send_report, "phase_h_email") as mock_email:
+        send_report.main([
+            "--report", isolated_report.name,
+            "--recipients", "a@x.com,b@y.com",
+            "--log-level", "DEBUG",
+        ])
 
-            # 验证 phase_h_email 被调用
-            mock_email.assert_called_once()
-            call_args, call_kwargs = mock_email.call_args
-
-            # 验证 report_path 参数
-            actual_report_path = call_kwargs.get("report_path")
-            assert actual_report_path is not None
-            assert actual_report_path.name == report_name
-
-            # 验证 to_addrs 参数
-            actual_to_addrs = call_kwargs.get("to_addrs")
-            assert actual_to_addrs == ["a@x.com", "b@y.com"]
-    finally:
-        temp_path.unlink(missing_ok=True)
+    mock_email.assert_called_once()
+    assert mock_email.call_args.kwargs["report_path"] == isolated_report
+    assert mock_email.call_args.kwargs["to_addrs"] == ["a@x.com", "b@y.com"]
 
 
-def test_send_report_default_recipients_fallback():
-    """未指定 --recipients 时应使用默认收件人列表（load_email_recipients）。"""
-    report_name = "test_send_report_default_recipients.md"
-    temp_path = _create_temp_report(report_name)
+def test_send_report_default_recipients_fallback(isolated_report):
+    """Only use configured recipients when the CLI omits the recipient list."""
+    from tools import send_report
 
-    try:
-        with patch("tools.send_report.phase_h_email") as mock_email:
-            with patch("tools.send_report.load_email_recipients",
-                       return_value=["default@x.com"]) as mock_load:
-                import tools.send_report
-                tools.send_report.main([
-                    "--report", report_name,
-                    "--log-level", "DEBUG",
-                ])
+    recipients = ["default@x.com"]
+    with (
+        patch.object(send_report, "phase_h_email") as mock_email,
+        patch.object(send_report, "load_email_recipients", return_value=recipients) as mock_load,
+    ):
+        send_report.main(["--report", isolated_report.name, "--log-level", "DEBUG"])
 
-                mock_email.assert_called_once()
-                call_kwargs = mock_email.call_args[1]
-                # to_addrs 应来自 load_email_recipients 的返回值
-                assert call_kwargs.get("to_addrs") == ["default@x.com"]
-                mock_load.assert_called_once()
-    finally:
-        temp_path.unlink(missing_ok=True)
+    mock_email.assert_called_once()
+    mock_load.assert_called_once()
+    assert mock_email.call_args.kwargs["to_addrs"] == recipients

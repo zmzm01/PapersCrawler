@@ -10,12 +10,11 @@ Coverage:
 
 import os
 import sys
-from unittest.mock import patch, MagicMock
+from unittest.mock import MagicMock, patch
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
 from processors.email_sender import EmailSender
-
 
 # ---- Instantiation ----
 
@@ -149,3 +148,36 @@ def test_send_with_missing_attachment():
         # MIMEMultipart is always multipart; verify no attachment payload
         sent_msg = mock_instance.send_message.call_args[0][0]
         assert len(sent_msg.get_payload()) == 1  # only text body, no attachment
+
+
+def test_template_sections_share_configuration_and_escape_text(monkeypatch):
+    """Use one configuration snapshot and escape labels in optional HTML."""
+    from pipeline import phase_h
+
+    publishers = MagicMock(return_value=[{"name": "A & B", "publisher": "<journal>"}])
+    keywords = MagicMock(return_value={"scope_definition": None})
+    monkeypatch.setattr(phase_h, "load_publishers", publishers)
+    monkeypatch.setattr(phase_h, "load_keywords", keywords)
+    database = MagicMock()
+    database.get_publisher_page_stats.return_value = {
+        "<journal>": {"failed": 0, "success": 2}
+    }
+    sections = phase_h._template_sections(database)
+    publishers.assert_called_once()
+    keywords.assert_called_once()
+    assert "A &amp; B (&lt;journal&gt;)" in sections["journal_list"]
+    assert "&lt;journal&gt;" in sections["publisher_stats"]
+
+
+def test_template_keeps_threshold_after_bad_publisher_config(monkeypatch, caplog):
+    """Optional list failures must not leave the template threshold undefined."""
+    from pipeline import phase_h
+
+    monkeypatch.setattr(phase_h, "load_publishers", MagicMock(side_effect=ValueError))
+    monkeypatch.setattr(phase_h, "load_keywords", dict)
+    database = MagicMock()
+    database.get_publisher_page_stats.return_value = {}
+    sections = phase_h._template_sections(database)
+    assert sections["threshold"] == str(phase_h.CFG.PUBLISHER_MAX_CONSECUTIVE_FAILURES)
+    assert sections["journal_list"] == ""
+    assert "omitted journal list" in caplog.text

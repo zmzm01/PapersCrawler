@@ -36,7 +36,6 @@ paper_report_generator.py (v3)
 - generate_report: 统一报告生成接口，根据 format 参数路由到 markdown 或 html 生成函数。
 """
 
-from typing import Dict, List, Union, Optional
 import re
 from pathlib import Path
 
@@ -320,7 +319,7 @@ def _safe_url(url: str) -> str:
     return ""
 
 
-def _authors_str(authors: List[str]) -> str:
+def _authors_str(authors: list[str]) -> str:
     """
     将作者列表转换为逗号分隔的字符串。
 
@@ -342,7 +341,7 @@ def _authors_str(authors: List[str]) -> str:
 # 中含有"控制"二字），导致贪婪子串匹配把 plasma_physics 误判为
 # "加速器控制与AI"。改为直接按 key 查表，避免歧义。
 # 新增子领域时在此处补充一行即可。
-_SUBDOMAIN_LABEL_MAP: Dict[str, str] = {
+_SUBDOMAIN_LABEL_MAP: dict[str, str] = {
     "acceleration": "加速与后加速",
     "plasma_physics": "等离子体物理与诊断",
     "beam_applications": "束流诊断与辐照",
@@ -351,7 +350,7 @@ _SUBDOMAIN_LABEL_MAP: Dict[str, str] = {
 }
 
 
-def _build_subdomain_labels(scope_definition: Dict) -> Dict[str, str]:
+def _build_subdomain_labels(scope_definition: dict) -> dict[str, str]:
     """从 scope_definition 生成子领域中文短标签。
 
     通过固定的 ``_SUBDOMAIN_LABEL_MAP`` 按 subdomain key 查表得到中文短标签，
@@ -380,7 +379,7 @@ def _build_subdomain_labels(scope_definition: Dict) -> Dict[str, str]:
 # 模板基础设施（Jinja2）
 # ======================================================================
 
-_template_env_cache: Optional[Environment] = None
+_template_env_cache: Environment | None = None
 
 
 def _get_template_env() -> Environment:
@@ -599,8 +598,8 @@ def _summary_payload(paper, render_text, render_section, render_detail_text=None
     return content
 
 
-def _make_paper_payload_md(paper: Dict, scope_definition: Optional[Dict] = None,
-                           heading_base: int = 4) -> Dict:
+def _make_paper_payload_md(paper: dict, scope_definition: dict | None = None,
+                           heading_base: int = 4) -> dict:
     """为 Markdown 模板准备干净的论文字典。
 
     文本处理：
@@ -665,7 +664,7 @@ def _make_paper_payload_md(paper: Dict, scope_definition: Optional[Dict] = None,
     }
 
 
-def _make_paper_payload_html(paper: Dict, scope_definition: Optional[Dict] = None) -> Dict:
+def _make_paper_payload_html(paper: dict, scope_definition: dict | None = None) -> dict:
     """为 HTML 模板准备干净的论文字典。
 
     文本处理：所有用户可控字段走 ``_process_text_for_html``（LaTeX 修复 +
@@ -764,10 +763,10 @@ def _relevance_legend_html() -> str:
 
 # 相关性等级 → 排序优先级（A 最先；空值/未知排末尾）。
 # 与 Phase E LLM Prompt 的 A/B/C/D 分类对应。
-_RELEVANCE_RANK: Dict[str, int] = {"A": 0, "B": 1, "C": 2, "D": 3}
+_RELEVANCE_RANK: dict[str, int] = {"A": 0, "B": 1, "C": 2, "D": 3}
 
 
-def _sort_papers(papers: List[Dict]) -> List[Dict]:
+def _sort_papers(papers: list[dict]) -> list[dict]:
     """
     按「相关性等级 → 日期倒序」对论文列表排序（就地修改，返回同一列表）。
 
@@ -804,10 +803,10 @@ def _sort_papers(papers: List[Dict]) -> List[Dict]:
 # ======================================================================
 
 
-def generate_markdown(papers: Union[Dict, List[Dict]], toc: bool = False,
+def generate_markdown(papers: dict | list[dict], toc: bool = False,
                       results_heading_base: int = 4,
-                      scope_definition: Optional[Dict] = None,
-                      presentation: Optional[Dict] = None) -> str:
+                      scope_definition: dict | None = None,
+                      presentation: dict | None = None) -> str:
     """生成 Markdown 格式的报告。
 
     渲染 ``templates/report/markdown/document.md.j2``，模板负责：
@@ -848,9 +847,9 @@ def generate_markdown(papers: Union[Dict, List[Dict]], toc: bool = False,
 # ======================================================================
 
 
-def generate_html(papers: Union[Dict, List[Dict]], full_document: bool = True,
-                  scope_definition: Optional[Dict] = None,
-                  presentation: Optional[Dict] = None) -> str:
+def generate_html(papers: dict | list[dict], full_document: bool = True,
+                  scope_definition: dict | None = None,
+                  presentation: dict | None = None) -> str:
     """生成 HTML 格式的报告。
 
     渲染 ``templates/report/html/document.html.j2``：
@@ -890,11 +889,11 @@ def generate_html(papers: Union[Dict, List[Dict]], full_document: bool = True,
 # ======================================================================
 
 
-def generate_report(papers: Union[Dict, List[Dict]], format: str = 'markdown',
+def generate_report(papers: dict | list[dict], format: str = 'markdown',
                     toc: bool = False, full_html: bool = True,
                     results_heading_base: int = 4,
-                    scope_definition: Optional[Dict] = None,
-                    presentation: Optional[Dict] = None) -> str:
+                    scope_definition: dict | None = None,
+                    presentation: dict | None = None) -> str:
     """统一的报告生成接口。
 
     根据 ``format`` 参数自动路由到 Markdown 或 HTML 生成函数。

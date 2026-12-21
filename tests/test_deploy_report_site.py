@@ -1,6 +1,5 @@
 """Tests for the Cloudflare Pages report-site deployment wrapper."""
 
-from pathlib import Path
 from unittest.mock import patch
 
 from tools import deploy_report_site
