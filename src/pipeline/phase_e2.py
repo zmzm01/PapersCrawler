@@ -11,28 +11,46 @@ from io import BytesIO
 from urllib.parse import urlsplit
 
 from common import format_error_for_record
-from pipeline.base import _page_response
-from pipeline.run_history import record_phase_issue
 from config import BROWSER_SESSION_DIR, CFG, MINERU_OUTPUT_DIR
 from db.database import FetchStatus
 from local_pdf import is_valid_pdf_file as _is_valid_pdf_file
-from local_pdf import pdf_directory_name, store_pdf_if_missing
+from local_pdf import is_valid_pdf_stream, pdf_directory_name, store_pdf_if_missing
 from pipeline.access import (
-    AUTH_COOLDOWN_SECONDS, access_routes, fetch_article, launch_options,
-    pause_publisher, publisher_paused,
+    AUTH_COOLDOWN_SECONDS,
+    access_routes,
+    fetch_article,
+    launch_options,
+    pause_publisher,
+    publisher_paused,
 )
-from pipeline.base import SCRAPER_MAP, record_browser_event, source_proxy
+from pipeline.base import (
+    SCRAPER_MAP,
+    _page_response,
+    record_browser_event,
+    source_proxy,
+)
+from pipeline.run_history import record_phase_issue
 from processors.mineru_paper_parser import MinerUParser
 from sources.fulltext import eligible_oa_pdf, is_probable_pdf_url, resolve_candidates
 from sources.open_pdf import fetch_open_pdf
 from sources.openalex import (
-    OpenAlexAccessDenied, OpenAlexClient, OpenAlexNotFoundError, OpenAlexRateLimited,
+    OpenAlexAccessDenied,
+    OpenAlexClient,
+    OpenAlexNotFoundError,
+    OpenAlexRateLimited,
 )
 from sources.publisher import (
-    AcceptedPaperError, AccessBudgetExceeded, ArticleNavigationError, ArticleNavigationTimeout,
+    AcceptedPaperError,
+    AccessBudgetExceeded,
+    ArticleNavigationError,
+    ArticleNavigationTimeout,
     BasePublisherScraper,
-    NonResearchPageError, PageParseError, PublisherBotBlock, SourceAccessDenied,
-    SourceRateLimited, _diagnostic_url,
+    NonResearchPageError,
+    PageParseError,
+    PublisherBotBlock,
+    SourceAccessDenied,
+    SourceRateLimited,
+    _diagnostic_url,
 )
 
 logger = logging.getLogger(__name__)
@@ -325,7 +343,7 @@ def _download_candidates(db, browser, publisher, paper, route, candidates):
                 pdf = scraper.download_pdf(
                     url, page_url=None,
                 )
-                if not pdf or not pdf.startswith(b"%PDF-"):
+                if not pdf or not is_valid_pdf_stream(BytesIO(pdf)):
                     raise RuntimeError("Invalid PDF content")
             except Exception as error:
                 error.pdf_attempt_diagnostics = attempt_diagnostics
@@ -714,10 +732,10 @@ def _process_group(db, parser, publisher, group, browser, routes, has_parse, cou
         operation = "PDF download"
         diagnostics = {}
 
-        def pace():
+        def pace(deadline=next_access_at):
             nonlocal started_network
             if not started_network:
-                remaining = next_access_at - time.monotonic()
+                remaining = deadline - time.monotonic()
                 if remaining > 0:
                     time.sleep(remaining)
                 started_network = True

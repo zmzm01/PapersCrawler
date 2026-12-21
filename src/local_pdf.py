@@ -50,8 +50,32 @@ def local_pdf_path(root: Path, doi: str) -> Path:
     return path
 
 
+def is_valid_pdf_stream(stream: BinaryIO) -> bool:
+    """Check PDF boundary markers and rewind the stream.
+
+    Parameters
+    ----------
+    stream : BinaryIO
+        Seekable binary input.
+
+    Returns
+    -------
+    bool
+        Whether both markers are present. This does not validate PDF structure.
+    """
+    try:
+        stream.seek(0)
+        if stream.read(5) != b"%PDF-":
+            return False
+        size = stream.seek(0, 2)
+        stream.seek(max(0, size - 1024))
+        return stream.read(1024).rstrip(b" \t\r\n\f\x00").endswith(b"%%EOF")
+    finally:
+        stream.seek(0)
+
+
 def is_valid_pdf_file(path: Path) -> bool:
-    """Check whether a readable file has the PDF signature.
+    """Check whether a readable file has both PDF boundary markers.
 
     Parameters
     ----------
@@ -61,12 +85,12 @@ def is_valid_pdf_file(path: Path) -> bool:
     Returns
     -------
     bool
-        Whether the file begins with the PDF signature.
+        Whether the file has both PDF boundary markers.
     """
     try:
         if path.is_file():
             with path.open("rb") as stream:
-                return stream.read(5) == b"%PDF-"
+                return is_valid_pdf_stream(stream)
     except OSError:
         pass
     return False
@@ -91,7 +115,11 @@ def store_pdf_if_missing(path: Path, source: BinaryIO) -> bool:
     with NamedTemporaryFile(dir=path.parent, delete=False) as staged:
         staged_path = Path(staged.name)
         try:
+            expected_size = source.seek(0, 2)
+            source.seek(0)
             shutil.copyfileobj(source, staged)
+            if staged.tell() != expected_size or not is_valid_pdf_stream(staged):
+                raise ValueError("PDF 文件不完整，请重新下载")
             staged.close()
             try:
                 path.hardlink_to(staged_path)

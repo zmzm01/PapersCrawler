@@ -780,7 +780,7 @@ def test_phase_e2_browser_switch_closes_current_context(monkeypatch, tmp_path):
 def test_phase_e2_validation_and_early_exits(monkeypatch, tmp_path):
     """PDF signature validation and all admission early exits are covered."""
     valid = tmp_path / "valid.pdf"
-    valid.write_bytes(b"%PDF-1.7 test")
+    valid.write_bytes(b"%PDF-1.7 test\n%%EOF\n")
     empty = tmp_path / "empty.pdf"
     empty.touch()
     invalid = tmp_path / "invalid.pdf"
@@ -809,7 +809,7 @@ def test_phase_e2_download_parse_success_and_failures(monkeypatch, tmp_path):
     session_root = tmp_path / "sessions"
     local_dir = output_root / "10_local"
     local_dir.mkdir(parents=True)
-    (local_dir / "paper.pdf").write_bytes(b"%PDF-1.7 local")
+    (local_dir / "paper.pdf").write_bytes(b"%PDF-1.7 local\n%%EOF\n")
     rows = [
         {
             "doi": "10/local",
@@ -888,7 +888,7 @@ def test_phase_e2_download_parse_success_and_failures(monkeypatch, tmp_path):
         def download_pdf(self, url, page_url=None):
             if url == "https://bad":
                 return b"not-pdf"
-            return b"%PDF-1.7 downloaded"
+            return b"%PDF-1.7 downloaded\n%%EOF\n"
 
         def close(self):
             return None
@@ -958,7 +958,7 @@ def test_phase_e2_uses_source_specific_route(monkeypatch, tmp_path):
             browser_proxies.append(proxy)
 
         def download_pdf(self, *_args, **_kwargs):
-            return b"%PDF-1.7 test"
+            return b"%PDF-1.7 test\n%%EOF\n"
 
         def close(self):
             return None
@@ -1157,7 +1157,11 @@ def test_phase_f_summary_paths_and_formula_helper(monkeypatch, tmp_path):
         def __init__(self):
             self.actions = []
 
-        def get_pending_summary_papers(self, limit=None, adjacent_since=""):
+        def get_summary_fulltext(self, doi):
+            return next(row["mineru_fulltext"] for row in rows if row["doi"] == doi)
+
+        def get_pending_summary_papers(self, limit=None, adjacent_since="", *, lightweight=False):
+            assert lightweight
             assert adjacent_since == phase_f.CFG.REPORT_ADJACENT_OBSERVATION_SINCE
             return rows
 

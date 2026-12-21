@@ -17,7 +17,7 @@ def test_main_persists_pending_status_after_copying_pdf(tmp_path, monkeypatch, c
     database_path = tmp_path / "papers.db"
     output_dir = tmp_path / "mineru_output"
     source_pdf = tmp_path / "source.pdf"
-    source_pdf.write_bytes(b"%PDF-1.7\nlocal test PDF")
+    source_pdf.write_bytes(b"%PDF-1.7\nlocal test PDF\n%%EOF\n")
 
     with DatabaseClient(database_path) as database:
         database.init_db_papers()
@@ -62,7 +62,7 @@ def test_import_rejects_unknown_doi_before_writing(tmp_path, monkeypatch):
     """An unknown DOI keeps exit code 3 and leaves no orphan PDF."""
     output_dir = tmp_path / "mineru_output"
     source = tmp_path / "paper.pdf"
-    source.write_bytes(b"%PDF-1.7\nsource")
+    source.write_bytes(b"%PDF-1.7\nsource\n%%EOF\n")
     monkeypatch.setattr(import_local_pdf, "DB_PATH", tmp_path / "papers.db")
     monkeypatch.setattr(import_local_pdf, "MINERU_OUTPUT_DIR", output_dir)
     with pytest.raises(SystemExit) as error:
@@ -83,10 +83,10 @@ def test_import_copy_failure_preserves_existing_pdf_and_status(tmp_path, monkeyp
         )
         database.conn.commit()
     source = tmp_path / "source.pdf"
-    source.write_bytes(b"%PDF-1.7\nreplacement")
+    source.write_bytes(b"%PDF-1.7\nreplacement\n%%EOF\n")
     previous = output_dir / "10.1103_copy-failure" / "paper.pdf"
     previous.parent.mkdir(parents=True)
-    previous.write_bytes(b"%PDF-1.7\noriginal")
+    previous.write_bytes(b"%PDF-1.7\noriginal\n%%EOF\n")
     monkeypatch.setattr(import_local_pdf, "DB_PATH", database_path)
     monkeypatch.setattr(import_local_pdf, "MINERU_OUTPUT_DIR", output_dir)
 
@@ -97,7 +97,7 @@ def test_import_copy_failure_preserves_existing_pdf_and_status(tmp_path, monkeyp
     monkeypatch.setattr(import_local_pdf.shutil, "copy2", fail_copy)
     with pytest.raises(OSError, match="copy failed"):
         import_local_pdf.import_pdf(doi, source)
-    assert previous.read_bytes() == b"%PDF-1.7\noriginal"
+    assert previous.read_bytes() == b"%PDF-1.7\noriginal\n%%EOF\n"
     assert list(previous.parent.iterdir()) == [previous]
     with sqlite3.connect(database_path) as connection:
         assert connection.execute("SELECT mineru_parse_status FROM papers").fetchone() == ("failed",)

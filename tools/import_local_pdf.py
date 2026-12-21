@@ -29,13 +29,13 @@ sys.path.insert(0, str(PROJECT_ROOT))
 
 from config import DB_PATH, MINERU_OUTPUT_DIR
 from db.database import DatabaseClient
-from local_pdf import local_pdf_path
+from local_pdf import is_valid_pdf_file, local_pdf_path
 
 
 def validate_pdf(file_path: Path) -> None:
     """校验文件是否为合法的 PDF 文件。
 
-    检查文件是否存在，并读取头部至少 5 字节确认以 ``b'%PDF-'`` 开头。
+    检查文件是否存在，并检查 PDF 首尾标记。
 
     Parameters
     ----------
@@ -45,19 +45,14 @@ def validate_pdf(file_path: Path) -> None:
     Raises
     ------
     SystemExit
-        文件不存在时 exit code 1，头部校验失败时 exit code 2。
+        文件不存在时 exit code 1，首尾校验失败时 exit code 2。
     """
     if not file_path.exists():
         print(f"错误: PDF 文件不存在: {file_path}", file=sys.stderr)
         sys.exit(1)
 
-    with open(file_path, "rb") as f:
-        header = f.read(5)
-    if header != b'%PDF-':
-        print(
-            f"错误: 文件头部校验失败 (期望 b'%PDF-', 实际 {header!r}): {file_path}",
-            file=sys.stderr,
-        )
+    if not is_valid_pdf_file(file_path):
+        print(f"错误: PDF 文件无效或不完整: {file_path}", file=sys.stderr)
         sys.exit(2)
 
 

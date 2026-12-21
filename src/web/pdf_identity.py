@@ -8,10 +8,17 @@ import unicodedata
 _DOI = re.compile(r"\b10\.\d{4,9}/[-.\w;()/:+#]+", re.I)
 
 
+def _rewind_upload(upload):
+    # Discard Python read-ahead before and after the child moves the shared fd.
+    upload.seek(0, 2)
+    upload.seek(0)
+
+
 def _pdf_identity(upload, doi):
     """Only block an explicit, unambiguous first-page article DOI conflict."""
     try:
         with tempfile.TemporaryFile() as output:
+            _rewind_upload(upload)
             subprocess.run(
                 ["pdftotext", "-f", "1", "-l", "2", "-enc", "UTF-8", "-", "-"],
                 stdin=upload, stdout=output, stderr=subprocess.DEVNULL,
@@ -22,7 +29,7 @@ def _pdf_identity(upload, doi):
     except (OSError, subprocess.SubprocessError):
         return "unknown"
     finally:
-        upload.seek(0)
+        _rewind_upload(upload)
     text = unicodedata.normalize("NFKC", text).casefold()
     pages = text.split("\f")
     first = re.split(r"(?m)^\s*(?:references|bibliography)\s*$", pages[0])[0]

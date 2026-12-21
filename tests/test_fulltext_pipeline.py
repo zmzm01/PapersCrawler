@@ -333,7 +333,7 @@ def test_phase_e2_reuses_imported_pdf_without_pdf_url(db, tmp_path, monkeypatch)
     safe_doi = doi.replace("/", "_")
     local_pdf = mineru_dir / safe_doi / "paper.pdf"
     local_pdf.parent.mkdir(parents=True)
-    local_pdf.write_bytes(b"%PDF-1.7\nlocal test pdf")
+    local_pdf.write_bytes(b"%PDF-1.7\nlocal test pdf\n%%EOF\n")
 
     class FakeDownloader:
         """Minimal downloader used to prove no network download is needed."""
@@ -478,7 +478,7 @@ def test_phase_e2_parses_nature_page_before_downloading_pdf(monkeypatch, tmp_pat
 
         def download_pdf(self, url, page_url=None):
             downloaded.append((url, page_url))
-            return b"%PDF-1.7\nresolved from Nature page"
+            return b"%PDF-1.7\nresolved from Nature page\n%%EOF\n"
 
         def close(self):
             return None
@@ -556,7 +556,7 @@ def test_phase_e2_uses_known_iop_pdf_without_landing_page_resolution(
             downloaded.append(url)
             if blocked:
                 raise RuntimeError("Bot block: PDF request returned a verification page")
-            return b"%PDF-1.7\nIOP paper"
+            return b"%PDF-1.7\nIOP paper\n%%EOF\n"
 
         def close(self):
             return None
@@ -694,7 +694,7 @@ def test_e2_network_spacing_and_terminal_outcomes(
         db.update_relevance_screen(doi, "A", "[]", "high", "", "success", "now")
     local_dir = mineru_dir / "10_x_local"
     local_dir.mkdir(parents=True)
-    (local_dir / "paper.pdf").write_bytes(b"%PDF-1.7 local")
+    (local_dir / "paper.pdf").write_bytes(b"%PDF-1.7 local\n%%EOF\n")
 
     class Downloader:
         """Record transport calls without accessing the network."""
@@ -721,7 +721,7 @@ def test_e2_network_spacing_and_terminal_outcomes(
                 raise RuntimeError("HTTP 403")
             if outcome == "fallback_accepted":
                 raise ConnectionError("connection reset")
-            return b"%PDF-1.7 downloaded"
+            return b"%PDF-1.7 downloaded\n%%EOF\n"
 
         def close(self):
             pass
@@ -826,7 +826,7 @@ def test_e2_uses_verified_oa_during_publisher_cooldown(db, monkeypatch, tmp_path
         calls.append(url)
         assert permit_host("repository.test")
         assert not permit_host("journals.aps.org")
-        return b"%PDF-1.7 OA"
+        return b"%PDF-1.7 OA\n%%EOF\n"
 
     class Parser:
         def __init__(self, _token):

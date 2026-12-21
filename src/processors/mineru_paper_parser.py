@@ -30,6 +30,8 @@ from pathlib import Path
 
 import requests
 
+from local_pdf import is_valid_pdf_file
+
 logger = logging.getLogger(__name__)
 
 # ---------- 常量 ----------
@@ -160,12 +162,16 @@ class MinerUParser:
         Raises:
         -------
         FileNotFoundError: PDF 文件不存在。
+        ValueError:        PDF 文件首尾标记缺失。
         RuntimeError:      API 返回错误或解析失败。
         TimeoutError:      轮询等待超时。
         """
         pdf_path = Path(pdf_path)
         if not pdf_path.is_file():
             raise FileNotFoundError(f"PDF 文件不存在: {pdf_path}")
+
+        if not is_valid_pdf_file(pdf_path):
+            raise ValueError("PDF 文件无效或不完整，请重新下载或补传")
 
         # 默认输出目录：PDF 同目录下，名为 "{PDF名}_output"
         if output_dir is None:
@@ -387,7 +393,8 @@ class MinerUParser:
                     if state == "failed":
                         err_code = item.get("err_code", "")
                         err_msg = item.get("err_msg", "未知错误")
-                        raise _TerminalBatchError(f"解析失败 (code={err_code}): {err_msg}")
+                        detail = f" (code={err_code})" if err_code not in (None, "") else ""
+                        raise _TerminalBatchError(f"解析失败{detail}: {err_msg}")
 
                     # 打印进度信息
                     progress = item.get("extract_progress", {})

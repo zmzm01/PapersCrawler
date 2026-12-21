@@ -30,7 +30,7 @@ def test_request_retry_context_and_parse_flow(tmp_path, monkeypatch):
     parser.close()
 
     pdf = tmp_path / "paper.pdf"
-    pdf.write_bytes(b"%PDF-1.7")
+    pdf.write_bytes(b"%PDF-1.7\n%%EOF\n")
     output = tmp_path / "out"
     parser = mineru.MinerUParser("token")
     parser._create_batch = lambda filename: ("batch", ["upload"])
@@ -186,7 +186,7 @@ def test_parse_resumes_uploaded_task_after_transient_error(tmp_path, failure):
     import json
 
     pdf = tmp_path / "paper.pdf"
-    pdf.write_bytes(b"%PDF-1.7 original")
+    pdf.write_bytes(b"%PDF-1.7 original\n%%EOF\n")
     output = tmp_path / "out"
     with mineru.MinerUParser("token") as parser:
         parser._create_batch = Mock(return_value=("old-batch", ["upload"]))
@@ -216,7 +216,7 @@ def test_resumption_replacement_policy(tmp_path, scenario):
     from unittest.mock import Mock
 
     pdf = tmp_path / "paper.pdf"
-    pdf.write_bytes(b"%PDF-1.7")
+    pdf.write_bytes(b"%PDF-1.7\n%%EOF\n")
     output = tmp_path / "out"
     output.mkdir()
     task_path = output / ".mineru-task.json"
@@ -233,7 +233,7 @@ def test_resumption_replacement_policy(tmp_path, scenario):
         if scenario == "failed":
             parser._poll_batch = Mock(side_effect=[mineru._TerminalBatchError("failed"), "zip"])
         elif scenario == "changed":
-            pdf.write_bytes(b"%PDF-1.7 changed")
+            pdf.write_bytes(b"%PDF-1.7 changed\n%%EOF\n")
             parser._poll_batch = Mock(return_value="zip")
         elif scenario == "auth_error":
             parser._poll_batch = Mock(side_effect=RuntimeError("no permission"))
@@ -288,3 +288,11 @@ def test_poll_budget_includes_http_retries(monkeypatch):
             parser._poll_batch("batch", "paper.pdf")
     assert elapsed[0] == 5
     assert calls == [(5, 5)]
+
+
+def test_truncated_pdf_rejected_before_batch(tmp_path):
+    """Reject incomplete input before requesting a remote batch."""
+    pdf = tmp_path / "paper.pdf"
+    pdf.write_bytes(b"%PDF-1.7\ntruncated")
+    with mineru.MinerUParser("token") as parser, pytest.raises(ValueError, match="不完整"):
+        parser.parse_pdf(pdf)
