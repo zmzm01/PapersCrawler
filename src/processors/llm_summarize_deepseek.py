@@ -22,7 +22,7 @@ from pathlib import Path
 import re
 import logging
 import requests
-from typing import Dict, Any
+from typing import Any
 
 from common import LLMCircuitBreaker, LLMContextLengthExceed
 from processors.katex_validator import validate_katex_formulas
@@ -52,7 +52,7 @@ class DeepSeekPaperSummarizer:
     """
 
     def __init__(self,
-        llm_api_config: Dict[str, Any],
+        llm_api_config: dict[str, Any],
         max_chunk_tokens: int = 1000000,
         force_chunk: bool = False
         ):
@@ -230,7 +230,7 @@ class FormulaFixer:
 
     def __init__(
         self,
-        llm_api_config: Dict[str, Any],
+        llm_api_config: dict[str, Any],
         force: bool = False,
         max_repair_rounds: int = 1,
     ):

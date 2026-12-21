@@ -19,7 +19,7 @@ paper_relevance.py
 import re
 import json
 import logging
-from typing import Dict, Any
+from typing import Any
 
 from common import LLMAPICallError, LLMResponseParseError
 
@@ -320,7 +320,7 @@ class PaperRelevanceChecker:
     # ------------------------------------------------------------------
     # API 调用 (委托给 common.call_llm_api_with_retry)
     # ------------------------------------------------------------------
-    def call_deepseek_api(self, prompt: str, llm_api_config: Dict[str, Any],
+    def call_deepseek_api(self, prompt: str, llm_api_config: dict[str, Any],
                           circuit_breaker=None) -> str:
         """调用 DeepSeek API 进行相关性判断。
 

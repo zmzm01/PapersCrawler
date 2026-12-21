@@ -142,4 +142,4 @@ if __name__ == '__main__':
     except Exception as error:
         # Never echo a subscription parser, process or credential-bearing URL error.
         print(json.dumps({'error_type': type(error).__name__}), file=sys.stderr)
-        raise SystemExit(1)
+        raise SystemExit(1) from None

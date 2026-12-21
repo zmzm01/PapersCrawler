@@ -79,7 +79,7 @@ class CohortDatabase:
             limit,
         )
 
-    def get_pending_summary_papers(self, limit=0, adjacent_since=""):
+    def get_pending_summary_papers(self, limit=0, adjacent_since="", *, lightweight=False):
         """Return eligible summaries within the historical cohort.
 
         Parameters
@@ -88,6 +88,8 @@ class CohortDatabase:
             Maximum cohort rows, zero for all.
         adjacent_since : str, optional
             Live reporting cutoff. Historical reassessment summarizes A/B only.
+        lightweight : bool, optional
+            Load only scheduling fields.
 
         Returns
         -------
@@ -95,23 +97,25 @@ class CohortDatabase:
             Pending cohort summaries, preserving database ordering.
         """
         return self._filter(
-            self.database.get_pending_summary_papers(limit=0), limit
+            self.database.get_pending_summary_papers(limit=0, lightweight=lightweight), limit
         )
 
-    def get_pendings(self, status_field):
+    def get_pendings(self, status_field, *, lightweight=False):
         """Filter a legacy pipeline queue to the cohort.
 
         Parameters
         ----------
         status_field : str
             Pipeline status column.
+        lightweight : bool, optional
+            Load only scheduling fields.
 
         Returns
         -------
         list
             Pending cohort rows.
         """
-        return self._filter(self.database.get_pendings(status_field))
+        return self._filter(self.database.get_pendings(status_field, lightweight=lightweight))
 
 
 def refresh_reports(database, dois, backup_dir, report_dirs=None):
@@ -283,7 +287,7 @@ def main():
                 adjacent_since=CFG.REPORT_ADJACENT_OBSERVATION_SINCE,
             )
         }
-        for doi, old_json, selection in cohort:
+        for doi, old_json, _selection in cohort:
             paper = database.conn.execute(
                 "SELECT * FROM papers WHERE doi=?", (doi,)
             ).fetchone()

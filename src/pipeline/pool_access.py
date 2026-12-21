@@ -222,7 +222,7 @@ class PoolBrowser:
                 node = node_id or self.pool.choose(self.publisher, attempted)
             except PoolUnavailable:
                 if last_error is not None:
-                    raise last_error
+                    raise last_error from None
                 raise
             attempted.append(node)
             started = time.monotonic()

@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import re
-from typing import Any, Callable
+from typing import Any
+from collections.abc import Callable
 
 SUMMARY_SCHEMA_VERSION = 4
 LEGACY_SUMMARY_SCHEMA_VERSION = 3
@@ -226,9 +227,7 @@ def _normalize_limitations(source: dict[str, Any]) -> list[dict[str, str]]:
     value = source.get("limitations")
     if isinstance(value, list):
         raw_items = value
-    elif isinstance(value, dict):
-        raw_items = [value]
-    elif value:
+    elif isinstance(value, dict) or value:
         raw_items = [value]
     else:
         legacy_takeaway = source.get("take_home_message")

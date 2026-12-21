@@ -19,7 +19,7 @@ def test_cohort_limits_apply_after_filtering():
     ]
     scoped = CohortDatabase(database, {"inside", "inside-2"})
     assert scoped.get_pending_summary_papers(limit=1) == [{"doi": "inside"}]
-    database.get_pending_summary_papers.assert_called_once_with(limit=0)
+    database.get_pending_summary_papers.assert_called_once_with(limit=0, lightweight=False)
 
 
 def test_refresh_preserves_report_id_membership_and_backup(tmp_path):

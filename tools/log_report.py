@@ -11,7 +11,7 @@ from collections import Counter, defaultdict
 from dataclasses import asdict, dataclass
 from datetime import date, timedelta
 from pathlib import Path
-from typing import Iterable
+from collections.abc import Iterable
 
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent

@@ -102,7 +102,7 @@ def main():
     for name, ok in results:
         status = "OK" if ok else "SKIP"
         print(f"[{status}] {name}")
-    return 0 if any(ok for _, ok in results) else 0
+    return 0
 
 
 if __name__ == "__main__":

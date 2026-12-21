@@ -28,7 +28,7 @@ import logging
 import re
 from datetime import date, datetime
 from pathlib import Path
-from typing import Any, Dict
+from typing import Any
 
 from processors.paper_report_generator import _get_template_env
 from processors.prompt_explainer import render_all_prompts
@@ -40,7 +40,7 @@ logger = logging.getLogger(__name__)
 # Dashboard data collector
 # ---------------------------------------------------------------------------
 
-def _collect_dashboard_data(db, date_str: str) -> Dict[str, Any]:
+def _collect_dashboard_data(db, date_str: str) -> dict[str, Any]:
     """Collect all variables required by the ``explained.html.j2`` template.
 
     Queries the database for:

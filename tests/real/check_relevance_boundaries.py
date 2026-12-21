@@ -54,7 +54,7 @@ def main():
         "mismatches:",
         [
             case["id"]
-            for case, prediction in zip(cases, predictions)
+            for case, prediction in zip(cases, predictions, strict=True)
             if case["gold_category"] != prediction["predicted_category"]
         ],
     )

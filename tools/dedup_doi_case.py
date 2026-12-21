@@ -147,7 +147,7 @@ def run(dry_run=False):
     if dry_run:
         print("\n[DRY RUN] 去重详情:")
         for i, (upper, lower) in enumerate(pairs[:20], 1):
-            winner, loser, merged_src, winner_is_upper = plan_pair(upper, lower)
+            winner, loser, merged_src, _winner_is_upper = plan_pair(upper, lower)
             action = (
                 f"保留 {winner['doi']}，删除 {loser['doi']}，"
                 f"discovery_source → {merged_src}"
@@ -174,7 +174,7 @@ def run(dry_run=False):
     deleted = 0
     merged = 0
     for upper, lower in pairs:
-        winner, loser, merged_src, winner_is_upper = plan_pair(upper, lower)
+        winner, loser, merged_src, _winner_is_upper = plan_pair(upper, lower)
         conn.execute("DELETE FROM papers WHERE doi = ?", (loser["doi"],))
         deleted += 1
         updates = []

@@ -33,7 +33,7 @@ import threading
 import time
 import unicodedata
 from dataclasses import dataclass
-from typing import List, Dict, Any
+from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 
 import requests
@@ -110,7 +110,7 @@ class Paper:
     date: str | None = None
     journal: str | None = None
     abstract: str | None = None
-    authors: List[str] | None = None
+    authors: list[str] | None = None
     pdf_url: str | None = None
     url: str | None = None
     article_type: str | None = None
@@ -250,9 +250,9 @@ def build_chat_completions_url(base_url: str) -> str:
 
 
 def _build_protocol_payload(
-    config: Dict[str, Any],
-    payload: Dict[str, Any],
-) -> Dict[str, Any]:
+    config: dict[str, Any],
+    payload: dict[str, Any],
+) -> dict[str, Any]:
     """Translate the internal canonical payload to a wire-format payload."""
     protocol = config.get("protocol", LLM_PROTOCOL_OPENAI_CHAT)
     if protocol == LLM_PROTOCOL_OPENAI_CHAT:
@@ -324,9 +324,9 @@ def _build_protocol_payload(
 
 
 def _build_protocol_headers(
-    config: Dict[str, Any],
-    headers: Dict[str, str],
-) -> Dict[str, str]:
+    config: dict[str, Any],
+    headers: dict[str, str],
+) -> dict[str, str]:
     """Build HTTP headers for the configured wire protocol."""
     protocol = config.get("protocol", LLM_PROTOCOL_OPENAI_CHAT)
     request_headers = dict(headers)
@@ -343,7 +343,7 @@ def _build_protocol_headers(
 
 def _extract_protocol_content(
     protocol: str,
-    response_data: Dict[str, Any],
+    response_data: dict[str, Any],
 ) -> str:
     """Extract text content from an OpenAI or Anthropic response."""
     if protocol == LLM_PROTOCOL_OPENAI_CHAT:
@@ -458,10 +458,7 @@ def _repair_unescaped_quotes(content: str) -> str:
                 next_character = (
                     content[next_index] if next_index < len(content) else ""
                 )
-                if next_character in ",}]":
-                    in_string = False
-                    repaired.append(character)
-                elif next_character == ":":
+                if next_character in ",}]" or next_character == ":":
                     in_string = False
                     repaired.append(character)
                 else:
@@ -553,9 +550,9 @@ def fix_json_invalid_escapes(content: str) -> str:
 
 
 def call_llm_api_with_retry(
-    config: Dict[str, Any],
-    headers: Dict[str, str],
-    payload: Dict[str, Any],
+    config: dict[str, Any],
+    headers: dict[str, str],
+    payload: dict[str, Any],
     session: requests.Session | None = None,
     circuit_breaker: LLMCircuitBreaker | None = None,
     expect_json: bool = True,

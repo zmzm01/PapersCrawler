@@ -8,7 +8,8 @@ import json
 import sqlite3
 import sys
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any
+from collections.abc import Iterable
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
