@@ -267,3 +267,50 @@ def test_access_budget_config_reload_and_defaults(monkeypatch, caplog):
     finally:
         vars(config.CFG).clear()
         vars(config.CFG).update(original_runtime)
+
+
+def test_invalid_reload_preserves_live_settings(monkeypatch, tmp_path):
+    """A late validation failure must not leak earlier changes to consumers."""
+    monkeypatch.setattr(config, "CONFIG_DIR", tmp_path)
+    monkeypatch.setattr(config, "PROMPTS_DIR", tmp_path)
+    monkeypatch.setattr(config, "DATA_DIR", tmp_path)
+    monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
+    original = vars(config.CFG).copy()
+    try:
+        from config import CFG as live
+
+        settings = _provider_settings()
+        monkeypatch.setattr(config, "load_settings", lambda: settings)
+        settings["pipeline"] = {"max_papers_per_phase": 17}
+        (tmp_path / "summary.yaml").write_text("system_prompt: first", encoding="utf-8")
+        config.reload_config()
+        assert live is config.CFG
+        assert live.MAX_PAPERS_PER_PHASE == 17
+        assert live.SUMMARIES_PROMPT == "first"
+        role = live.LLM_API_CONFIG_DICT_SUMM
+        settings["pipeline"]["max_papers_per_phase"] = 31
+        settings["source_access"] = {"browser": {"primary": "invalid"}}
+        (tmp_path / "summary.yaml").write_text("system_prompt: second", encoding="utf-8")
+        with pytest.raises(ValueError, match="Unsupported primary browser"):
+            config.reload_config()
+        assert live is config.CFG
+        assert live.MAX_PAPERS_PER_PHASE == 17
+        assert live.SUMMARIES_PROMPT == "first"
+        assert live.LLM_API_CONFIG_DICT_SUMM is role
+        del settings["source_access"]
+        config.reload_config()
+        assert live.MAX_PAPERS_PER_PHASE == 31
+        assert live.SUMMARIES_PROMPT == "second"
+    finally:
+        vars(config.CFG).clear()
+        vars(config.CFG).update(original)
+
+
+@pytest.mark.parametrize("body", ["", "recipients: []", "recipients:\n  - enabled: false"])
+def test_empty_recipient_file_does_not_enable_environment_list(tmp_path, monkeypatch, body):
+    """An existing empty recipient list suppresses the environment fallback."""
+    monkeypatch.setattr(config, "DATA_DIR", tmp_path)
+    monkeypatch.setattr(config, "load_email_config", lambda: {"to_addrs": ["fallback@example.org"]})
+    assert config.load_email_recipients() == ["fallback@example.org"]
+    (tmp_path / "email.yaml").write_text(body, encoding="utf-8")
+    assert config.load_email_recipients() == []
