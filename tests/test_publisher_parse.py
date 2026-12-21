@@ -719,3 +719,21 @@ def test_save_page_offline_uses_self_html():
         scraper.save_page(out_path)
         with open(out_path, "r", encoding="utf-8") as f:
             assert f.read() == html
+
+
+@pytest.mark.parametrize(("publisher_id", "adapter"), [
+    ("aps", APSScraper),
+    ("nature", NatureScraper),
+    ("science", ScienceScraper),
+    ("cambridge", CambridgeScraper),
+    ("aip", AIPScraper),
+    ("iop", IOPScraper),
+    ("optica", OpticaScraper),
+])
+def test_pipeline_uses_public_adapter(publisher_id, adapter):
+    """Each pipeline entry must resolve to its public, concrete parser."""
+    from pipeline.base import SCRAPER_MAP
+
+    assert SCRAPER_MAP[publisher_id][0] is adapter
+    assert issubclass(adapter, BasePublisherScraper)
+    assert adapter.parse_page is not BasePublisherScraper.parse_page

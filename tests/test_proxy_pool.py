@@ -2,7 +2,6 @@
 
 import base64
 import json
-from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -277,7 +276,7 @@ def test_pdf_transport_uses_only_explicit_source_proxy(tmp_path, monkeypatch, ex
                     headers={'Content-Type': 'application/pdf'}, url='https://example.org/file.pdf')
     session.get.return_value = response
     monkeypatch.setenv('HTTPS_PROXY', 'http://pool.invalid:17890')
-    monkeypatch.setattr('sources.publisher.py_requests.Session', lambda: session)
+    monkeypatch.setattr('sources.publishers.pdf.py_requests.Session', lambda: session)
     assert scraper._http_get_with_cookies(response.url, None, 'test') == response.content
     assert session.trust_env is False
     assert session.proxies == ({'http': explicit['server'], 'https': explicit['server']}

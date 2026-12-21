@@ -21,7 +21,8 @@ def clock(monkeypatch):
         elapsed[0] += seconds
 
     fake = SimpleNamespace(monotonic=lambda: elapsed[0], sleep=sleep)
-    monkeypatch.setattr(publisher, "time", fake)
+    for module in ("base", "pages", "pdf", "diagnostics"):
+        monkeypatch.setattr(f"sources.publishers.{module}.time", fake)
     monkeypatch.setattr(phase_c, "time", fake)
     monkeypatch.setattr(access, "time", fake)
     return elapsed, sleep
@@ -168,7 +169,7 @@ def test_failed_navigation_does_not_reuse_previous_html(tmp_path, monkeypatch, c
     scraper.page.is_closed.return_value = False
     scraper.page.content.return_value = "<title>Current challenge</title> _cf_chl_opt"
     scraper.page.wait_for_timeout.side_effect = lambda delay: clock[1](delay / 1000)
-    monkeypatch.setattr(publisher, "RAW_PAGE_DIR", tmp_path)
+    monkeypatch.setattr("sources.publishers.pages.RAW_PAGE_DIR", tmp_path)
 
     def goto(url, **kwargs):
         if navigated:

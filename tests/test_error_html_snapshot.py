@@ -7,7 +7,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).parent.parent / "src"))
 
-import sources.publisher as publisher_module
+from sources.publishers import pages
 from sources.publisher import BasePublisherScraper, PageParseError
 
 
@@ -45,7 +45,7 @@ def test_navigation_failure_saves_error_html_without_masking_original_error(
     tmp_path, monkeypatch,
 ):
     """导航尚未捕获页面 HTML 时应保存快照并保留 PageParseError。"""
-    monkeypatch.setattr(publisher_module, "RAW_PAGE_DIR", tmp_path / "raw")
+    monkeypatch.setattr(pages, "RAW_PAGE_DIR", tmp_path / "raw")
 
     scraper = BasePublisherScraper(tmp_path)
     scraper.page = _FailingPage()
@@ -62,7 +62,7 @@ def test_closed_page_does_not_emit_secondary_snapshot_failure(
     tmp_path, monkeypatch, caplog,
 ):
     """关闭页面上的诊断保存应安全返回，不遮蔽原始错误。"""
-    monkeypatch.setattr(publisher_module, "RAW_PAGE_DIR", tmp_path / "raw")
+    monkeypatch.setattr(pages, "RAW_PAGE_DIR", tmp_path / "raw")
 
     scraper = BasePublisherScraper(tmp_path)
     scraper.page = _ClosedPage()

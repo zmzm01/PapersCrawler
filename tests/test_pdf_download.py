@@ -108,7 +108,7 @@ def test_http_html_response_is_cached_for_e2_snapshot(tmp_path, monkeypatch):
             return FakeResponse()
 
     monkeypatch.setattr(
-        "sources.publisher.py_requests.Session", FakeSession,
+        "sources.publishers.pdf.py_requests.Session", FakeSession,
     )
     monkeypatch.setattr(
         scraper, "_context_request_get", lambda *_args, **_kwargs: None,
@@ -400,7 +400,7 @@ class TestHttpGetWithCookies:
                 return resp
 
         monkeypatch.setattr(
-            "sources.publisher.py_requests.Session", FakeSession
+            "sources.publishers.pdf.py_requests.Session", FakeSession
         )
 
         body = scraper._http_get_with_cookies(
@@ -504,7 +504,7 @@ def test_http_200_captcha_is_rejected_with_response_evidence(
     if transport == "requests":
         session = MagicMock()
         session.get.return_value = response
-        monkeypatch.setattr("sources.publisher.py_requests.Session", lambda: session)
+        monkeypatch.setattr("sources.publishers.pdf.py_requests.Session", lambda: session)
     else:
         session = MagicMock()
         session.__enter__.return_value = session

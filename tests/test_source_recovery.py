@@ -97,7 +97,8 @@ def test_article_retries_transient_navigation_and_rejects_other_doi(tmp_path, mo
     """An interrupted navigation may retry once but cannot return another paper."""
     clock = [0.0]
     fake_time = SimpleNamespace(monotonic=lambda: clock[0])
-    monkeypatch.setattr("sources.publisher.time", fake_time)
+    for module in ("base", "pages"):
+        monkeypatch.setattr(f"sources.publishers.{module}.time", fake_time)
     scraper = BasePublisherScraper(tmp_path)
     scraper.page = Mock(url="https://example.test/article")
     scraper.page.goto.side_effect = [TimeoutError("navigation"), None]
