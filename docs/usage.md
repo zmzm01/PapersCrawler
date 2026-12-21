@@ -107,6 +107,8 @@ Phase A-CR 只在本轮已查询的全部期刊处理成功后更新 `data/state
 
 ### OpenAlex 元数据补全
 
+Phase B 遇到单篇 OpenAlex 元数据格式错误时，会在该 DOI 下记录失败并继续处理其他论文。
+
 Phase B 对 CrossRef 请求失败，或标题、作者、日期、摘要任一关键字段缺失的 DOI 使用 OpenAlex singleton 查询。
 查询不下载 OpenAlex 托管 PDF；只合并缺失字段，并将外部 OA 地址作为全文候选。默认最多 4
 并发、8 requests/s。OpenAlex 的 429 会暂停已排队请求，并由 Phase B 与 E2 共享冷却；临时 5xx 按配置退避。可在 `configs/settings.yaml` 调整 `openalex.enabled`、
@@ -208,6 +210,8 @@ ntfy 分别显示最终失败项、阶段异常与诊断日志。失败项不是
 
 ## WebUI
 
+更新部署时同步整个 `src/web/` 目录，包括 `routes/`、模板与静态文件。服务入口仍为 `src.web.app:app`。
+
 启动：
 
 ```bash
@@ -268,7 +272,7 @@ TLS、认证、限速和访问源限制。临时调试才可将 uvicorn 改为 `
 | `/e2-failures` | Phase E2 失败与延期清单、来源链接和手动 PDF 导入 |
 | `/source-quality` | 来源质量与单篇恢复历史 |
 | `/source-errors` | 按阶段和 DOI 查看抓取错误与响应证据 |
-| `/report` | 查看和下载已有报告 |
+| `/report` | 查看和下载已有报告，区分自动生成（auto）和手动生成（user）。同名报告可用 `?source=user&show=report_20261221.md` 指定手动版，旧链接省略来源时优先自动版。外部 Markdown 渲染或净化脚本不可用时显示原文 |
 | `/relevance-review` | 全文终审与旧摘要筛选随机抽查队列 |
 | `/relevance-review/{doi}` | 单篇审核详情 |
 
@@ -284,12 +288,24 @@ WebUI 默认以中文显示。左侧导航可切换 English；桌面端保持侧
 
 审核页上方可切换“全文终审”和“摘要随机抽查”，并可随机进入一篇待审论文或在保存后直接跳到下一篇。摘要抽查保存到独立的 `relevance_audit_reviews`，不会覆盖有效相关性分类，也不会使抽查中改判的 A/B 直接进入总结或报告。
 
+在论文列表中输入标题、DOI、期刊或出版社关键词，空格分隔的各词必须全部匹配，可跨字段。例如 `laser nature` 能匹配标题含 laser、期刊含 Nature 的论文。默认只显示 A/B，可切换到全部分类，并叠加总结筛选。
+
 论文列表的 A/B 筛选、分页计数和分类徽标同样使用有效分类；有人工审核时徽标旁显示“人工”，悬停可查看原始 LLM 分类。
 
 审核队列默认按审核优先级排列，也可在“排序”中选择“Summary 时间（新→旧）”；没有 Summary 时间的论文排在最后，便于先复核已经生成总结的记录。
 
 审核队列会在打开详情、返回队列、翻页及随机审核时保留当前模式和筛选条件。
-标题链接、整行点击或聚焦行后按 Enter 均可进入审核详情，操作列也保留显式“审核”入口；“清空筛选”只重置当前模式的筛选条件。移动端队列显示为带字段名的卡片。详情页可用 `Ctrl+S`（macOS 为 `Cmd+S`）仅保存，或用 `Ctrl+Enter` / `Cmd+Enter` 保存并随机进入下一篇；保存期间按钮会暂时禁用以避免重复提交。
+标题链接、整行点击或聚焦行后按 Enter 均可进入审核详情，操作列也保留显式“审核”入口；“清空筛选”只重置当前模式的筛选条件。移动端队列显示为带字段名的卡片。详情页可用 `Ctrl+S`（macOS 为 `Cmd+S`）仅保存，或用 `Ctrl+Enter` / `Cmd+Enter` 保存并随机进入下一篇；保存期间按钮会暂时禁用以避免重复提交。若提示审核已更新，先复制未保存的备注，刷新后核对最新判定。
+
+全文终审和摘要抽查均会比较分类、审核人和备注。内容不变时复用已有记录，仍可跳转下一篇。调用 `POST /api/relevance-reviews` 时可传 `expected_review_id`（首次为 0，之后为最近的审核 ID）。为兼容旧客户端，省略时仍按原方式追加。
+
+仪表盘首屏直接显示已有统计，页面可见时每 10 秒刷新阶段状态。切回页面会立即尝试刷新，已有请求未完成时跳过。阶段图分列成功、失败、跳过和待处理，近七日趋势按近七日最高入库量缩放。已满足入报条件且保留失败记录的论文只计入「可报告」。
+
+论文标题下的 DOI 链接可打开原文页面。审核详情顶部可跳到摘要、全文证据或人工判定，模型名称及复核前类别在「模型与复核信息」中展开。
+
+### 报告与全文预览
+
+报告列表会复用未变化文件的论文篇数。全文审核页最多显示前 20 万个字符，完整内容保存在对应 MinerU 输出目录的 `full.md` 中。
 
 ## 典型工作流
 
@@ -372,7 +388,9 @@ Phase C 普通来源首试使用 Camoufox 和直连。启动或其他可回退�
 
 ### 来源质量
 
-点击侧栏「E2 失败与延期」下方的「来源质量」，进入 `/source-quality`。默认查看近 7 个北京时间自然日，可选 30 或 90 天，输入完整 DOI 可查单篇恢复历史。E2 列表的「恢复历史」直达该 DOI 近 90 天记录。
+点击侧栏「E2 失败与延期」下方的「来源质量」，进入 `/source-quality`。默认查看近 7 个北京时间自然日，可选 30 或 90 天，输入完整 DOI 可查单篇恢复历史，英文字母不区分大小写。E2 列表的「恢复历史」直达该 DOI 近 90 天记录。
+
+升级后首次初始化数据库时会自动建立查询索引，历史记录多时可能需要额外时间。
 
 - 先按出版社和操作比较本期与上期，查看成功、失败与跳过次数。验证拦截率仅统计 `bot_block`。超时、权限拒绝和限流另计。小样本请先看分子和分母。
 - 再查浏览器后端、Python 包版本、路线、最后传输方式、配置间隔与耗时。Camoufox 会话可能经 `requests_direct` 下载。传输方式未知时无法据此归因。上期没有同组记录时显示横线。
@@ -445,7 +463,10 @@ E2 依次尝试本地 PDF、已知开放正式版、已有的出版社 PDF 链�
 
 1. 打开 WebUI 侧栏的「E2 失败与延期」，按标题或 DOI 搜索。延期论文可直接补传，无需等冷却或配额恢复。旧数据根据当前出版社冷却提示待下载状态。列表显示失败原因、最近记录时间，以及自动重试后仍留有失败原因的论文。
 2. 通过 DOI、出版社页面或已记录的 PDF 链接在浏览器中下载。上传成功后会显示文件名并清空选择，刷新或返回页面后需重新选取。选中文件并点击「上传 PDF」，单篇上限为 100 MiB。已有有效本地 PDF 时，可直接点击「重试解析」。
+同页多篇可逐行选择 PDF，再点击「上传已选 PDF」。按行依次上传，进度条只表示文件传输。若无法自动核对 DOI，需逐篇确认。单篇失败不影响后续文件，可更换文件后单独重试。切换页面会清空文件选择，请在本页等待完成。
 3. 看到「已加入队列」后，由下次 E2 调度处理，也可手动运行下方的流水线命令。已排队条目在刷新后移出清单，若解析再次失败，会重新显示。
+
+若 MinerU 提示 `parsing failed`，先用本地阅读器打开原件并对比文件大小。更新后先重启 WebUI，再刷新「E2 失败与延期」。旧版补传可能只保存了前 4 KiB。缺少 PDF 文件头或末尾 `%%EOF` 的文件可直接补传完整版本。
 
 标为「未满足当前 E2 初筛条件」的论文仍可查看来源和历史错误。经反向代理访问时，如果大文件得到 HTTP 413，可检查代理的请求体限制，例如 Nginx 的 `client_max_body_size`。
 
@@ -687,6 +708,8 @@ V4 Pro，不换掉主判 Flash，也不使用 GOAT 中用量成本过高的 GPT-
 
 完整可复制模板：[`configs/settings.yaml.example`](../configs/settings.yaml.example)。
 
+更新代码时同步 `src/config.py` 和 `src/configuration/`。修改 `.env` 后重启进程，以重新读取环境和建立启动默认值。
+
 ### `.env`
 
 | 变量 | 用途 |
@@ -719,8 +742,9 @@ V4 Pro，不换掉主判 Flash，也不使用 GOAT 中用量成本过高的 GPT-
 | `formula_fix` | skip、force、concurrent_max、max_repair_rounds |
 | `ntfy` | enabled、timeout、title、priority |
 
-WebUI 触发配置重载时会先恢复代码中定义的启动默认值，再应用当前 YAML；因此从
-`settings.yaml` 删除字段等同于恢复默认值，不会继续沿用上一次热加载的旧值。
+CLI 每次启动时读取配置。运行中的 Python 脚本可显式调用 `config.reload_config()` 更新当前进程的 `CFG`。WebUI 不会自动监听文件变化，修改配置后可重启服务。
+
+删除 `settings.yaml` 中的字段会恢复该字段的启动默认值。Provider、浏览器后端等参数校验抛出异常时，之前的配置继续生效。文件缺失或 YAML 语法解析失败时，加载器沿用默认值回退规则，请检查日志。
 
 #### LLM 协议与模型配置
 
@@ -774,6 +798,8 @@ llm:
 
 程序内部先构造统一的 `model/messages/thinking` 请求，再由协议适配层转换。Responses 协议会把 system prompt 放到 `instructions`，把用户消息放到 `input`，并将 JSON 模式转换为 `text.format.type=json_object`；返回结果从 `output_text` 或 `output` 文本块读取。Messages 协议不发送 OpenAI 专用的 `response_format`，结构化输出依靠 Prompt 中的“只输出合法 JSON”约束。对于需要严格 JSON 的总结，建议使用 `thinking: disabled`，避免思考内容与 JSON 混在同一输出中；Responses 如需控制推理，可配置 `reasoning_effort: low|medium|high`。
 
+Phase F 按 `llm.concurrent_max` 的可用空位读取全文，优先使用 `full.md`，缺失或为空时从数据库回读。公式修复积压时会暂停加载新论文。无需新增配置。
+
 FormulaFixer 使用激活 Provider 的 `roles.formula` 独立模型，不会自动使用 `relevance` 或 `summary`；`formula_fix.concurrent_max` 也不会占用 `llm.concurrent_max`。处理顺序固定为“本地伪转义修复 → 为识别到的裸公式添加 `\(...\)` 包裹 → KaTeX 校验 → LLM 修复 → 再包裹并验收”。`formula_fix.max_repair_rounds`（默认 `1`）控制每个字段最多几轮修复；若上一轮仍报错，下一轮把新的错误信息和上一轮结果再交给 LLM。超过上限或请求失败时保留本地预包裹结果，避免报告再次出现已识别的裸公式。若 `report-site` 的 npm 依赖已经安装，FormulaFixer 会把 KaTeX 解析错误（公式源码与错误原因）附到对应的 LLM 请求；Node 或依赖缺失时自动降级为启发式检测和 LLM 修复。若 FormulaFixer 服务不稳定，可先设 `formula_fix.skip: true` 完成 Phase F 总结。
 
 FormulaFixer 之前的历史结果也可以单独修复，不必重新调用 Phase F：
@@ -809,7 +835,7 @@ PYTHONPATH=src /path/to/paperscrawler-venv/bin/python \
 
 新版论文总结采用与论文内容匹配的速读要点和可选详解。C 类缺少有效总结时，报告在速读位置展示原文摘要。
 
-`configs/prompts/relevance.yaml`、`summary.yaml`、`fix.yaml` 分别对应 E/E3、F 和公式修复。文件缺失时使用 `src/config.py` 的内置后备值。相关性有三个模型角色：`llm.relevance` 为初筛，`llm.fulltext_relevance` 负责 E3 全文主判，`llm.relevance_escalation` 在 `enabled: true` 且类别变化命中 `transitions` 时做独立复核。当前实际配置覆盖全部 A/B ↔ C/D 变化，不依据 confidence；`C → A/B` 另列为人工审核最高优先级。每次新判断会记录精确模型 ID；复核还记录主判类别，`reset-relevance` 会一并清空这些来源字段。
+`configs/prompts/relevance.yaml`、`summary.yaml`、`fix.yaml` 分别对应 E/E3、F 和公式修复。文件缺失时使用内置后备值。相关性有三个模型角色：`llm.relevance` 为初筛，`llm.fulltext_relevance` 负责 E3 全文主判，`llm.relevance_escalation` 在 `enabled: true` 且类别变化命中 `transitions` 时做独立复核。当前实际配置覆盖全部 A/B ↔ C/D 变化，不依据 confidence；`C → A/B` 另列为人工审核最高优先级。每次新判断会记录精确模型 ID；复核还记录主判类别，`reset-relevance` 会一并清空这些来源字段。
 
 `summary.yaml` 的 Phase F 输出为 schema v4。一句话结论使用 `one_sentence`，速读要点为 `highlights`，可选详解为 `detail_sections`。后两者是 `{title, text}` 条目数组，具体标题由模型按文章决定。详解没有额外信息时可输出空数组。缺少有效结论或有效速读条目会触发总结失败。已有本地自定义 prompt 的部署应按 `configs/prompts/summary.yaml.example` 更新到 v4。公开方法页和 Phase F 使用同一份生效提示词。
 
@@ -824,7 +850,7 @@ recipients:
     enabled: true
 ```
 
-文件缺失、为空或解析失败时回退 `.env` 的 `SMTP_TO_ADDRS`。
+文件缺失或 YAML 解析失败时回退到 `.env` 的 `SMTP_TO_ADDRS`。空文件、空列表或全部禁用会得到空收件人列表。
 
 ### `journal_overrides.json`
 
@@ -1251,9 +1277,37 @@ JSON sidecar 会直接省略这些字段和空容器。类似“部分参数未�
 `&#xD;` 不应出现在新报告中。公开 JSON 的报告封装 `schemaVersion` 为 2，论文分析的
 `summarySchemaVersion` 为 4。逐篇结构以 `content.papers[].summary.schema_version` 为准，旧总结仍可读取。旧版总结保留 `sections` 兼容投影。
 
+### 更新出版社抓取模块
+
+更新部署时同步 `src/sources/publisher.py` 和整个 `src/sources/publishers/` 目录。现有出版社标识和配置不变。
+已有脚本仍可从 `sources.publisher` 导入抓取类与异常。只改解析规则时，可用 `.venv/bin/pytest -q tests/test_publisher_parse.py` 离线检查。
+
+### 脚本访问数据库
+
+项目脚本继续通过 `from db.database import DatabaseClient` 访问 SQLite。更新代码时请同步整个 `src/db/` 目录，已有数据库无需导出重建。
+
 ## 测试与故障排查
 
+### 代码检查
+
+在项目根目录运行以下命令。Ruff 和 uv 为开发工具，Ruff 可通过 `uv tool install ruff` 安装。这里的规则覆盖语法、未使用导入、循环闭包、异常链和类型标注，完整规则可另行运行 `ruff check src tools tests`。
+
+```bash
+ruff check src tools tests --select E9,F,B,PLE,UP006,UP007,UP035,UP045,RUF034,RUF059,SIM114
+uv pip check --python .venv/bin/python
+```
+
 ### 测试
+
+WebUI 浏览器检查需单独运行。使用 Playwright 默认的 Chromium，或设置 `WEBUI_CHROMIUM` 指向已有的 Chromium 可执行文件。若尚未安装，可先运行 `.venv/bin/playwright install chromium`（需联网）。
+
+```bash
+.venv/bin/python -m pytest -q tests/real/check_web_ui.py
+```
+
+该检查通过临时数据库和应用内请求验证桌面仪表盘、手机导航、组合搜索、连续审核、混合上传及报告纯文本回退。它拦截外部请求，不会提交 MinerU 任务。页面反馈显示在对应操作旁，手机端审核可直接点击保存按钮。
+
+常规测试、覆盖率与真实服务检查分别运行以下命令。
 
 ```bash
 .venv/bin/python -m pytest tests/ -v
@@ -1305,6 +1359,8 @@ Phase F 会把缺少有效一句话结论或有效速读要点的 v4 响应标�
 `reset-summary --dois DOI` 后运行 `tools/run_pipeline.py --phases F`，不要只依赖公式修复。
 
 ### SMTP 失败
+
+日志出现 `Phase H: omitted` 时，可按提示检查期刊、关键词、领域描述或来源统计。相关区块会留空，邮件发送结果需另看 SMTP 日志。
 
 检查 SMTP 凭据、`data/email.yaml` 中是否有启用收件人、Phase H 是否被跳过，并查看日志和垃圾邮件箱。实际发送失败会使 Phase H 标记为 failed，统一 CLI 返回退出码 1；未配置邮件或收件人时仍按配置性跳过处理。
 

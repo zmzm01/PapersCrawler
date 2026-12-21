@@ -2,8 +2,8 @@
 
 > **学术论文自动追踪与推送系统**
 
-自动抓取 7 个出版社 25 个核心期刊的新文章，用 LLM 判相关、用 MinerU 解析 PDF 全文本，
-再让 LLM 生成结构化总结，最终通过邮件/静态报告站点推送给研究组。研究领域聚焦
+通过 7 个独立的出版社适配器追踪 25 个核心期刊的新文章，用 LLM 判相关、用 MinerU 解析 PDF 全文本，
+再按需加载全文，由 LLM 并发生成结构化总结，最终通过邮件/静态报告站点推送给研究组。研究领域聚焦
 **激光/等离子体/束流物理及束流辐照应用**（加速器方向），可由 `configs/keywords.yaml` 自定义。
 
 报告分为核心推荐 A、方法参考 B 和邻近观察 C；新增邻近方向统一放在 C，
@@ -32,9 +32,9 @@ RSS / Crossref → 元数据补全与文章类型筛选 → 标题和摘要初�
 
 - **持续追踪**。RSS 与 Crossref 双源发现，OpenAlex 补充元数据。覆盖 APS、AIP、Nature、Science、Optica、Cambridge 和 IOP。
 - **人工处理中心**。按 DOI 或出版社复核抓取失败，区分非研究栏目、已录用待发表和访问故障。记录判定依据，可选留存 HTML，更新规则后离线重放。
-- **全文与相关性**。按日控制下载配额，复用本地 PDF，支持失败和延期论文补传。初筛和全文终审分开，支持人工审核与历史重评。
-- **周报与发布**。生成带公式的结构化解读、Markdown 和静态报告站点，支持邮件、移动端速读和历史报告重建。
-- **来源质量**。从 WebUI 侧栏按出版社比较 Phase C 和 E2 的访问结果，查看单篇恢复历史。WebUI 补传 PDF 时自动核对 DOI。详见[来源质量](docs/usage.md#来源质量)。
+- **全文与相关性**。按日控制下载配额，复用通过首尾检查的本地 PDF，支持批量补传 PDF 和单篇重试。初筛和全文终审分开，支持人工审核、重复提交保护和历史重评。
+- **周报与发布**。生成带公式的结构化解读、Markdown 和静态报告站点，支持邮件、移动端速读和历史报告重建。WebUI 可查看分阶段进度和七日入库趋势，在手机上筛选论文、补传 PDF，按来源浏览和下载报告。渲染组件不可用时可阅读原文。
+- **来源质量**。从 WebUI 侧栏按出版社比较 Phase C 和 E2 的访问结果，按 DOI 查询单篇恢复历史。WebUI 补传 PDF 时自动核对 DOI。详见[来源质量](docs/usage.md#来源质量)。
 - **运行诊断**。SQLite 记录各阶段状态。WebUI 可按来源查看失败、延期与恢复情况，定时任务可选 ntfy 汇总。
 
 ## 快速开始
@@ -67,7 +67,7 @@ xvfb-run -a .venv/bin/python tools/run_pipeline.py --all      # 无头服务器�
 
 如只需查看已有记录，可以直接启动 WebUI。完整流水线会访问外部服务，并可能触发已配置的邮件和通知。
 
-启动 Web UI（手动调试）：
+启动 [WebUI](docs/usage.md#webui) 查看流水线、论文和报告：
 
 ```bash
 LOG_LEVEL=INFO PYTHONPATH=src .venv/bin/python -m uvicorn src.web.app:app --host 127.0.0.1 --port 8080
@@ -82,7 +82,7 @@ LOG_LEVEL=INFO PYTHONPATH=src .venv/bin/python -m uvicorn src.web.app:app --host
 | 安装、配置、运行与故障排查 | [使用手册](docs/usage.md) |
 | 处理失败论文 | [Phase C 人工处理](docs/usage.md#phase-c-人工处理中心) · [PDF 补传](docs/usage.md#pdf-下载失败或需要手动导入) |
 | 判断期刊栏目或定位来源异常 | [期刊与来源案例](docs/publisher-cases.md) |
-| 理解流水线、数据模型与关键决策 | [架构设计](docs/design.md) |
+| 理解流水线、[数据库模块](docs/design.md#sqlite-客户端的模块分工)与数据模型 | [架构设计](docs/design.md) |
 | 查看近期改动与验证记录 | [任务记录](docs/tasks.md) · [历史归档](docs/archive/) |
 
 ## 技术栈
@@ -92,7 +92,7 @@ LOG_LEVEL=INFO PYTHONPATH=src .venv/bin/python -m uvicorn src.web.app:app --host
 - **抓取**：Camoufox（默认）+ Cloakbrowser（自动回退）
 - **PDF 解析**：MinerU API
 - **LLM**：可切换 Provider 配置集（OpenAI Chat / Responses / Anthropic Messages）
-- **配置**：YAML + `.env`（密钥 gitignored）
+- **配置**：YAML + `.env`，支持运行参数热重载（[配置说明](docs/usage.md#配置)）
 - **报告站点**：Astro + Node.js/npm；通过项目内 Wrangler 和 `.env` 配置上传到 Cloudflare Pages
 
 ## 部署
@@ -100,6 +100,8 @@ LOG_LEVEL=INFO PYTHONPATH=src .venv/bin/python -m uvicorn src.web.app:app --host
 WebUI 可用 [systemd 用户服务](deploy/systemd/paperscrawler-web.service) 常驻，日常抓取和每周发布由独立任务调度。参见 [WebUI 运维](docs/usage.md#systemd-管理-webui)、[CLI 与调度](docs/usage.md#cli-与调度)和[公开报告站点](docs/usage.md#公开-astro-报告站点)。
 
 ## 测试
+
+开发时可参照[代码检查](docs/usage.md#代码检查)核对 Python 代码和环境依赖。
 
 ```bash
 .venv/bin/python -m pytest tests/ -v                  # T1/T2 离线测试

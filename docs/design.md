@@ -24,6 +24,12 @@ PapersCrawler 自动追踪配置的学术期刊，经过元数据补全、Publis
 - 单篇论文失败不得阻塞同阶段其他论文。
 - 所有阶段状态持久化到 SQLite，支持断点续跑和精确重置。
 - WebUI 是监控、报告阅览、人工相关性审核和 E2 PDF 补传工作台，不负责启动流水线或编辑配置。
+- E2 补传、复用和 MinerU 提交前检查 PDF 首尾标记。DOI 核对跨进程共享文件描述符，读写切换时须同步缓冲区和文件偏移。暂存副本校验字节数和首尾标记后原子发布。
+- WebUI 使用来源和文件名共同定位报告。预览与下载须指向同一个文件，渲染依赖缺失时显示纯文本。报告路由使用 FastAPI 同步处理器在线程池中读盘，公式仅还原到净化后的文本节点。审核页的外链沿用 E2 的 HTTP(S) 校验。
+- Dashboard 复用首屏状态。人工审核保存时核对页面加载的最新审核 ID，避免过期页面追加冲突判定。数据库路由由 FastAPI 线程池执行。审核写入使用 BEGIN IMMEDIATE 串行核对同一范围的最新记录，内容相同则复用原 ID，冲突返回 409。
+- 论文搜索和计数共用筛选条件，取数前校正页码。批量补传按用户选定的论文与文件逐一调用现有 E2 接口。同一读事务中先计数再取页，同日期按论文 ID 降序。上传进度只反映文件传输，服务端确认后才计为入队。
+- WebUI 将页面行为置于 `static/js/`，模板通过转义属性与 JSON 提供初始数据，按需加载报告渲染依赖。审核、E2、Phase C 通过共享的 `setFeedback` 写入表单附近的状态区域，使用纯文本和 `data-feedback` 区分进度、成功和错误。
+- 阶段图显示各状态占比，七日趋势图使用同一数量刻度。论文列表优先展示完整标题，审核页按需展开模型信息。七日统计保留原始 total_failed，图表使用 failed_not_reportable 排除已计入可报告的记录。
 
 ## 项目结构
 
@@ -34,14 +40,19 @@ docs/                    当前文档
 docs/archive/            历史文档和完整流水账
 deploy/systemd/          WebUI 的 systemd 用户级服务模板
 src/
-  config.py              配置加载与 CFG
+  config.py              路径常量、CFG 与配置入口
+  configuration/         文件读取、默认值、提示词、模型校验和运行参数
   keyword_catalog.py     术语目录匹配与校验
   common.py              共享模型和异常
-  db/database.py        SQLite CRUD、迁移和审核表
+  db/                    SQLite 客户端、迁移与分业务的数据访问模块
   sources/               RSS、CrossRef、Publisher 抓取
+    publisher.py         出版社抓取类与异常的统一导入入口
+    publishers/          共享抓取逻辑与各出版社适配器
   pipeline/              Phase A/B/C/E/E2/E3/F/G/H
   processors/            LLM、MinerU、报告、邮件和通知
   web/                   FastAPI WebUI
+    routes/              按功能划分的 FastAPI 路由
+    shared.py            数据库连接、模板与路径检查
 tools/
   run_pipeline.py       推荐 CLI/cron 入口
   reset_pipeline.py     状态重置
@@ -59,6 +70,21 @@ report-site/
   scripts/sync-reports.mjs 构建前同步并校验报告 JSON
   package.json          Astro/Wrangler 构建依赖
 ```
+
+### 出版社模块
+
+流水线和工具统一从 `sources.publisher` 导入抓取类和异常。`pipeline.base.SCRAPER_MAP` 负责将配置中的出版社标识映射到抓取类与会话目录。共享代码和具体解析器都在 `src/sources/publishers/` 下。
+
+| 文件 | 职责 |
+|---|---|
+| `base.py` | 浏览器生命周期、时间预算、预热、通用元数据提取和解析接口 |
+| `pages.py` | 文章页访问、页面就绪判定、离线 HTML 读取和错误快照 |
+| `pdf.py` | PDF 下载、响应验证和下载诊断 |
+| `diagnostics.py` | 页面与预热事件监听、诊断 URL 清理 |
+| `errors.py` | 共享异常和响应状态检查 |
+| `aps.py`、`nature.py`、`science.py`、`cambridge.py`、`aip.py`、`iop.py`、`optica.py` | 各出版社的解析规则和类级配置 |
+
+适配器从 `.base` 导入 `BasePublisherScraper`，实现 `parse_page()`。页面与 PDF 方法共用同一实例的会话和访问预算。新增适配器时在统一入口导出类，在映射表中注册，并补充 HTML 样例和解析测试。
 
 ## 流水线
 
@@ -94,6 +120,23 @@ LLM。清洗顺序是 HTML/XML 实体解码（包括双重编码的 `&amp;#xD;`�
 兼容迁移前生成的内存数据或外部导入数据。科学符号（例如 `×`、`◦`）不作为噪声删除。
 
 ## 数据模型
+
+### SQLite 客户端的模块分工
+
+`db.database.DatabaseClient` 负责创建和关闭连接、配置 WAL、校验动态列名。八个混入类通过同一个客户端实例访问 `self.conn`，各模块不单独打开连接。跨模块调用沿用原事务边界，例如元数据模块调用全文模块的 `_store_fulltext_locations` 时由元数据模块提交。
+
+| `src/db/` 下的文件 | 职责 |
+|---|---|
+| `schema.py` | 建表、索引、兼容迁移和历史数据清理 |
+| `papers.py` | 发现与过滤、待处理队列、列表、状态更新与重置 |
+| `metadata.py` | Crossref、OpenAlex、出版社页面元数据与重试 |
+| `relevance.py` | 初筛、全文判断与人工复核 |
+| `audit.py` | 历史抽样批次与审核记录 |
+| `fulltext.py` | 候选链接、PDF 配额、MinerU 和 E2 恢复 |
+| `reports.py` | 总结队列、结果保存、入报与标记 |
+| `statistics.py` | 浏览器访问事件、运行计数与阶段统计 |
+
+共享类型定义在 `models.py`，共享 SQL 片段定义在 `sql.py`。二者由 `db.database` 重新导出。业务模块直接从定义处导入，避免循环依赖。新增方法时选择对应的模块，避免多个混入类定义同名方法。
 
 ### `papers` 主表
 
@@ -152,8 +195,20 @@ LLM。清洗顺序是 HTML/XML 实体解码（包括双重编码的 `&amp;#xD;`�
 
 阶段开关位于 `configs/settings.yaml` 的 `skip_phases`。`--daily` / `--weekly` 遵守开关，`--all` 使用 `force=True` 忽略开关；强制运行期间只临时覆盖运行时 flag，阶段结束后恢复原配置。
 `pipeline.max_papers_per_phase` 是每个阶段的全局上限，不按 Publisher 重置。Phase F 优先查询全文终审成功且有效分类为 A/B 的论文，再按入库日期查询启用窗口内尚未入报的 C。
-运行时消费者统一通过 `from config import CFG` 读取可热加载配置。热重载先从不可变的启动
-默认值重建 `CFG`，再应用当前 YAML，保证被删除的配置项恢复默认而不是残留旧值。
+
+### 配置加载和更新
+
+`src/config.py` 保留路径、加载函数和共享 `CFG` 入口。内部模块位于 `src/configuration/`，直接接收文件路径或待更新的配置对象，避免反向导入入口。
+
+| 文件 | 职责 |
+|---|---|
+| `defaults.py` | 在加载 dotenv 后构建启动默认值，为五个模型角色分别创建独立字典 |
+| `loaders.py` | 读取 YAML、关键词、SMTP 配置和收件人 |
+| `prompts.py` | 总结提示词后备文本、研究范围和 JSON 示例渲染 |
+| `providers.py` | 校验 Provider、协议、模型与凭据，应用重试和复核参数 |
+| `settings.py` | 按顺序应用 Provider、流水线、下载、OpenAlex、来源访问、公式和邮件设置 |
+
+`reload_config()` 以启动默认值的深拷贝构造临时配置，再读取总结提示词和 YAML。参数校验抛出异常时，原配置保持不变。成功后更新原有 `CFG` 实例并清理临时字段，删除的 YAML 字段恢复默认值。消费者通过 `from config import CFG` 获取对象，使用时读取属性。嵌套角色字典会被替换，调用方不应跨重载缓存字典引用。
 
 ### LLM 协议适配
 
@@ -205,6 +260,8 @@ E 只用标题和摘要做高召回筛选；A/B/C 和低置信 D 进入 E2/E3，
 Phase F/G 和预览报告复用有效分类。A/B 必须总结成功才入报。C 从配置的入库启用日期起，尚未入报时进入总结队列，属于邻近观察。Phase G 收录符合条件的 C，优先展示成功的全文总结，缺失时展示原文摘要。启用日期及入报状态限制历史 C 自动回灌。
 
 ### 2. CrossRef 摘要优先与延迟页面访问
+
+OpenAlex 批量请求和逐篇合并分开处理。单篇字段或链接格式异常时回滚对应元数据事务，保留其他 DOI 的状态并继续处理下一篇。数据库操作故障向上抛出，避免将整批标为来源错误。
 
 OpenAlex 响应 DOI 错配时在同一请求预算内退避重试，拒绝合并错配记录。Phase B 为历史错配单独查询前日及更早的失败行，每次按日期升序补查至多 50 篇，优先保留新任务名额。Phase C 分开记录文档提交前超时和提交后字段不全。明确的代理连接错误终止该出版社本轮访问。
 
@@ -346,6 +403,8 @@ Node 脚本先以唯一占位符保护 `\(...\)` 与 `\[...\]`，防止 Markdown
 
 ## 来源质量反馈
 
+单篇查询在 `browser_backend_events` 和 `e2_events` 上使用以 `doi COLLATE NOCASE` 开头、事件时间为第二列的复合索引。初始化时替换旧的区分大小写的 `e2_doi` 索引，全量统计沿用时间索引。
+
 `browser_backend_events` 增加可空的 `backend_version` 和 `delay_range`。记录 Python 包版本和论文间隔配置。实际传输来自 `response_json.transport`，不从后端名称推测。一次阶段尝试可能含多个底层请求，保留最后的传输信息。来源质量页查询现有记录，不发起站点探测，不自动更改访问策略。
 
 `/source-quality?days=7&doi=...` 支持 7、30、90 日窗口，从上海时区首日零点到查询时刻，与整体前移同样天数的时段比较。按来源与操作计数，成功和失败构成分母，跳过单列。启动与预热不进入顶部访问总数。
@@ -365,6 +424,17 @@ Phase C 按路由与后端组合分配 60 秒，E2 补链接和下载分别分�
 访问决策依据 [HTTP Retry-After](https://datatracker.ietf.org/doc/html/rfc9110#section-10.2.3)、[Cloudflare 验证页标识](https://developers.cloudflare.com/cloudflare-challenges/challenge-types/challenge-pages/detect-response/)、[OpenAlex 开放版本字段](https://help.openalex.org/data/works/open-access/)和 [Crossref REST API 访问建议](https://www.crossref.org/documentation/retrieve-metadata/rest-api/access-and-authentication)。
 
 ## WebUI 架构
+
+`src/web/app.py` 负责应用启动、安全响应头、静态文件和六个 FastAPI 路由组的注册。原有处理函数和 `RelevanceReviewPayload` 仍可从入口模块导入。模板、外部链接和本地文件路径检查集中在 `shared.py`。需要直接访问数据库的处理函数使用 `with open_database()`，每次单独打开连接，退出或异常时关闭。同一进程内同一路径的初始化受锁保护，只在首次成功时标记完成。
+
+| `src/web/routes/` 模块 | 职责 |
+|---|---|
+| `dashboard.py` | 看板、流水线 API、来源错误和质量统计。论文总数使用 SQLite 的 `COUNT(*)` |
+| `papers.py` | 论文筛选、排序和分页 |
+| `phase_c.py` | 文章页补录、重试和审核历史，具体处理调用 `web.phase_c` |
+| `e2.py` | PDF 失败列表、文件上传与本地复用 |
+| `reviews.py` | 相关性审核与抽查。固定的 `/random` 路径先于 DOI 通配路径注册 |
+| `reports.py` | 报告列表、篇数缓存、内容与下载 |
 
 WebUI 使用 FastAPI + Jinja2，当前页面如下：
 
@@ -452,6 +522,8 @@ Phase G 输出：
 - `report_YYYYMMDD.md`：自动 Markdown 报告。
 - `report_YYYYMMDD_explained.html`：Prompt 和判定依据解释页，可由 `pipeline.generate_explained_html` 控制。
 
+Phase H 每次发送只读取一次期刊和关键词配置。报告邮件与无更新通知共用渲染和发送逻辑。可选区块出现数据格式错误时只记录区块和异常类型，保留邮件主体。SMTP 异常仍向上抛出。
+
 Phase H 从 `data/email.yaml` 读取收件人，失败时回退 `.env` 的 `SMTP_TO_ADDRS`。ntfy 只在运行结束时发送一条面向 Web App 的 Markdown 汇总，按区块展示运行概览、所有阶段耗时、E/E3 相关性状态与 A/B/C/D 分类、F 总结状态、问题示例和连续失败提醒。连续失败提醒读取 `fulltext_download_events`，按同一个 DOI 的本地日期计算，仅对 E2 PDF/MinerU 失败提供连续 2/3 天提醒；不同 DOI 不合并，通知失败不影响流水线。
 
 通知正文使用 ntfy Web App 当前支持的 Markdown 子集：消息 `title` 由 ntfy 标题区域展示，正文不重复标题，仅使用首行状态 emoji、加粗分区标签、列表、引用块、行内代码和代码块；脱敏错误示例必须放在 fenced code block（三个反引号）中，不使用裸文本、标题、多级标题、表格、水平分隔线、HTML 或 `<details>` 等扩展。成功正文首行以 `✅` 开头，有问题以 `⚠️` 开头。请求仍设置 `Markdown: yes` 与 `Content-Type: text/markdown`，消息上限保守保持 3500 UTF-8 bytes，以适应 ntfy 默认 4096 bytes 限制。移动端不是当前排版目标，客户端不支持 Markdown 时会看到原始标记文本。
@@ -532,7 +604,14 @@ SQLite 数据库、报告输出和其他运行时文件由 `.gitignore` 排除�
 
 最终失败项以本次 `failure_counts` 为准，按阶段与来源状态计数（同篇 CrossRef/OpenAlex 可各算一项）；`error_samples` 只提供示例。阶段异常与运行期诊断日志分别展示，禁止相加。重试与快照保存成功使用 INFO，最终单篇失败保留 WARNING/ERROR。
 
+## 全文总结与元数据事务
+
+Phase F 队列省略全文，按需回读数据库。总结和公式修复的在途任务总数上限为两个并发上限之和，关闭公式修复时只使用总结并发上限。每篇完成后独立提交，熔断后停止读取后续论文。Crossref 和 OpenAlex 各自将单篇元数据和候选链接放在同一事务中。
+
 ## 测试和迁移
+
+- 发信 CLI 的离线测试将报告目录和 SQLite 路径一起指向 pytest 临时目录，模拟邮件发送。仅替换发件函数仍会触发数据库初始化。
+- 在 [代码检查](usage.md#代码检查) 中列出本项目使用的 Ruff 规则和依赖检查命令。
 
 - T1/T2：`pytest tests/ -v`，完全离线。
 - 覆盖率：`pytest tests/ --cov=src --cov-branch --cov-report=term-missing`；`.coveragerc`
@@ -541,6 +620,12 @@ SQLite 数据库、报告输出和其他运行时文件由 `.gitignore` 排除�
 - T3：`bash tests/real/run_all.sh`，需要真实 API/SMTP 配置。
 - SQLite 新字段由 `init_db_papers()` 自动迁移。
 - 修改研究范围后使用 `reset-relevance`，不要手工直接改状态字段。
+
+## 抓取去重与 WebUI 读取开销
+
+论文列表和分页总数共用 `db.papers._paper_filters`，按最新人工复核结果和总结状态筛选。
+
+Phase A 使用 `skipped_dois(LOWER(doi))` 表达式索引。E2 按页批量查 OpenAlex 开放链接，保留输入 DOI 和候选优先级。报告列表使用 512 项进程内 LRU 缓存，按路径、修改时间、文件大小和状态变更时间复用篇数，审核预览按字符限制读取。
 
 ## 相关文档
 
