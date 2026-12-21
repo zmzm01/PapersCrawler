@@ -53,4 +53,28 @@ def test_source_quality(tmp_path):
         assert report["operations"]["skipped"] == 1
         assert report["summaries"][0][1:5] == (1, "1/1 · 100%", "1/1 · 100%", 1)
         assert len(report["history"]) == 6
+        assert _report(db.conn, 7, doi.upper())["history"] == report["history"]
         assert not _report(db.conn, 7, "other")["history"]
+
+
+def test_history_indexes_after_upgrade(tmp_path):
+    """Use DOI and time bounds for both history queries after migration."""
+    with DatabaseClient(tmp_path / "db") as db:
+        db.init_db_papers()
+        db.conn.execute("DROP INDEX e2_doi_nocase")
+        db.conn.execute("DROP INDEX idx_browser_events_doi_nocase")
+        db.conn.execute("CREATE INDEX e2_doi ON e2_events(doi, occurred_at)")
+        db.init_db_papers()
+        statements = []
+        db.conn.set_trace_callback(statements.append)
+        try:
+            _report(db.conn, 90, "10.1126/TEST")
+        finally:
+            db.conn.set_trace_callback(None)
+        plans = [
+            row["detail"]
+            for statement in statements
+            for row in db.conn.execute("EXPLAIN QUERY PLAN " + statement)
+        ]
+        for index in ("e2_doi_nocase", "idx_browser_events_doi_nocase"):
+            assert any(index in plan and "doi=?" in plan for plan in plans)

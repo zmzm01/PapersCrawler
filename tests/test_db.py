@@ -98,6 +98,11 @@ def test_insert_lowercases_doi(db):
 def test_is_doi_skipped_case_insensitive(db):
     """skipped_dois 判定大小写不敏感，且写入时规范为小写。"""
     db.insert_skipped_doi("10.1364/OPEX.123456", "NonResearchPageError")
+    plan = db.conn.execute(
+        "EXPLAIN QUERY PLAN SELECT 1 FROM skipped_dois WHERE LOWER(doi) = LOWER(?)",
+        ("10.1364/OPEX.123456",),
+    ).fetchone()
+    assert "idx_skipped_dois_lower" in plan["detail"]
     assert db.is_doi_skipped("10.1364/OPEX.123456") is True
     assert db.is_doi_skipped("10.1364/opex.123456") is True
     # 写入应已小写
@@ -1059,3 +1064,47 @@ def test_normalize_metadata_text_repairs_legacy_entities(db):
     ).fetchone()
     assert paper["title"] == "Title Part"
     assert paper["abstract"] == "first second"
+
+
+@pytest.mark.parametrize("source", ["crossref", "openalex"])
+def test_metadata_and_locations_share_transaction(db, source):
+    """A malformed candidate rolls back the entire single-paper update."""
+    doi = "10/test"
+    db.insert_rss_basicinfo(doi, "title", "url", "journal", "publisher", "2026")
+
+    def save(locations):
+        if source == "crossref":
+            db.update_crossref_metadata(doi, "", "", "", "abstract", locations)
+        else:
+            db.update_openalex_metadata(doi, {"abstract": "abstract"}, "now", locations)
+
+    valid = {"url": "https://example.org/first.pdf"}
+    with pytest.raises(ValueError):
+        save([valid, {"url": "https://example.org/bad.pdf", "priority": "bad"}])
+    assert not db.conn.in_transaction
+    assert not db.get_fulltext_locations(doi)
+    assert not db.conn.execute("SELECT abstract FROM papers").fetchone()[0]
+
+    statements = []
+    db.conn.set_trace_callback(statements.append)
+    save([valid])
+    db.conn.set_trace_callback(None)
+    assert statements.count("COMMIT") == 1
+    assert db.get_fulltext_locations(doi)[0]["source"] == source
+    assert db.conn.execute("SELECT abstract FROM papers").fetchone()[0] == "abstract"
+
+
+def test_summary_queue_defers_stored_text(db):
+    """Both queue paths can defer database text until a worker is free."""
+    doi = "10/summary"
+    db.insert_rss_basicinfo(doi, "title", "url", "journal", "publisher", "2026")
+    db.update_llm_relevance(doi, "A", "[]", "high", "reason", "success", "now",
+                            basis="fulltext")
+    db.update_mineru_result(doi, "stored", "", "success", "now")
+    for row in (
+        db.get_pending_summary_papers(lightweight=True)[0],
+        db.get_pendings("llm_summary_status", lightweight=True)[0],
+    ):
+        assert "mineru_fulltext" not in row.keys()
+        assert db.get_summary_fulltext(row["doi"]) == "stored"
+    assert db.get_pending_summary_papers()[0]["mineru_fulltext"] == "stored"

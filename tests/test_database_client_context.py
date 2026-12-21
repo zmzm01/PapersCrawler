@@ -62,3 +62,30 @@ def test_explicit_close_with_context_manager():
         assert db.conn is None
     finally:
         db_path.unlink(missing_ok=True)
+
+
+def test_database_methods_have_one_owner():
+    """Prevent a mixin from silently overriding another database method."""
+    owners = {}
+    for component in DatabaseClient.__mro__:
+        if component is object:
+            continue
+        for name, method in vars(component).items():
+            if not (callable(method) or isinstance(method, (classmethod, staticmethod))):
+                continue
+            assert name not in owners, (
+                f"{component.__name__}.{name} conflicts with {owners[name]}.{name}"
+            )
+            owners[name] = component.__name__
+
+
+def test_database_exports_share_types_with_implementations(tmp_path):
+    """Keep exceptions, statuses and PDF results usable via the original imports."""
+    from db.database import DataBaseDOINotExists, FetchStatus, PdfDownloadReservation
+
+    with DatabaseClient(tmp_path / "papers.db") as database:
+        database.init_db_papers()
+        with pytest.raises(DataBaseDOINotExists):
+            database.update_llm_summary("10/missing", "{}", FetchStatus.SUCCESS.value, "now")
+        result = database.check_fulltext_download("10/test", "test")
+        assert isinstance(result, PdfDownloadReservation)
