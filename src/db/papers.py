@@ -5,7 +5,7 @@ import time
 from article_evidence import _record
 
 from .models import DataBaseDOINotExists
-from .sql import EFFECTIVE_RELEVANCE_CATEGORY_SQL, LATEST_RELEVANCE_REVIEW_CTE
+from .sql import EFFECTIVE_RELEVANCE_CATEGORY_SQL, LATEST_RELEVANCE_REVIEW_CTE, PUBLICATION_CHECK_SQL
 
 
 def _paper_filters(
@@ -77,6 +77,11 @@ class PaperMixin:
                 """UPDATE papers SET article_filter=NULL, accepted_until=NULL,
                    publisher_page_fetched_status='pending', publisher_page_fetched_error=NULL,
                    publisher_page_failure_kind=NULL, publisher_page_retry_after=NULL,
+                   mineru_defer_reason='',
+                   mineru_parse_status=CASE WHEN mineru_parse_status='skipped'
+                       AND (lower(mineru_parse_error) LIKE '%accepted paper%'
+                            OR lower(mineru_parse_error) LIKE '%not_yet_published%')
+                       THEN 'pending' ELSE mineru_parse_status END,
                    publisher_page_retry_count=0
                    WHERE article_filter='accepted' AND accepted_until<=?""", (time.time(),),
             )
@@ -216,7 +221,7 @@ class PaperMixin:
         publisher : str
             Publisher 标识（如 "nature", "aps"）。
         skip_crossref_abstract : bool
-            为 True 时排除已有有效 CrossRef 摘要的论文（节省浏览器资源）。
+            为 True 时跳过已有摘要且无需核实出版状态的论文。
 
         Returns
         -------
@@ -229,11 +234,11 @@ class PaperMixin:
               AND coalesce(article_filter, 'keep') = 'keep' AND publisher = ?
         """
         if skip_crossref_abstract:
-            query += """AND NOT (
+            query += f"""AND (({PUBLICATION_CHECK_SQL}) OR NOT (
                 (cr_metadata_fetched_status = 'success'
                  OR openalex_metadata_fetched_status = 'success')
                 AND abstract IS NOT NULL AND abstract != ''
-            )"""
+            ))"""
         cur = self.conn.execute(query, (publisher,))
         return cur.fetchall()
 

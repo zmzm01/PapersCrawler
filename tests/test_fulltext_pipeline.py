@@ -783,6 +783,7 @@ def test_e2_network_spacing_and_terminal_outcomes(
     )
     assert len(downloads) == expected_downloads
     if expected == "skipped":
+        assert db.conn.execute("SELECT COUNT(*) FROM papers WHERE article_filter='accepted'").fetchone()[0] == 2
         assert "1 success, 0 failed, 2 skipped, 0 deferred" in caplog.text
         assert not [record for record in caplog.records
                     if record.name == "pipeline.phase_e2" and record.levelno >= logging.WARNING]

@@ -795,6 +795,13 @@ def _process_group(db, parser, publisher, group, browser, routes, has_parse, cou
                 record_phase_issue(db, "E2", operation, error)
                 logger.warning("%s failed [%s]: %s", operation, doi, error)
             db.update_mineru_error(doi, message, status, timestamp, f"{operation} · {failure_kind}")
+            if operation == "PDF download" and (
+                isinstance(error, AcceptedPaperError)
+                or getattr(error, "pdf_attempt_diagnostics", {}).get("preflight", {}).get(
+                    "accepted_signals"
+                )
+            ):
+                db.defer_accepted(doi)
             counts[status] += 1
             if operation == "PDF download":
                 _record_download_result(db, status)

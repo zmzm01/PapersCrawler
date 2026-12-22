@@ -3,7 +3,7 @@
 from datetime import datetime
 
 from .models import DataBaseDOINotExists, FetchStatus
-from .sql import E2_SCREEN_ELIGIBLE_SQL
+from .sql import E2_SCREEN_ELIGIBLE_SQL, PUBLICATION_CHECK_SQL
 
 
 class RelevanceMixin:
@@ -71,6 +71,7 @@ class RelevanceMixin:
         conditions = [E2_SCREEN_ELIGIBLE_SQL]
         if pending_only:
             conditions.append("mineru_parse_status = 'pending'")
+            conditions.append(f"NOT ({PUBLICATION_CHECK_SQL})")
         if require_pdf_url:
             conditions.append(
                 "((pdf_url IS NOT NULL AND pdf_url != '') "

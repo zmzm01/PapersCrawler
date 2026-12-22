@@ -217,3 +217,61 @@ def test_replay_sample_does_not_commit_fields(tmp_path):
     with DatabaseClient(path) as db:
         assert not db.conn.execute(phase_c._QUEUE).fetchone()["abstract"]
         assert db.conn.execute("SELECT COUNT(*) FROM article_reviews").fetchone()[0] == 1
+
+
+def test_aps_abstract_only_waits_for_publication_check(tmp_path):
+    """An OpenAlex landing page and a preprint do not confirm APS publication."""
+    doi = "10.1103/test"
+    with DatabaseClient(tmp_path / "papers.db") as db:
+        db.init_db_papers()
+        db.insert_paper_basicinfo(
+            doi, "Evidence", "https://doi.org/" + doi, "Journal", "aps", "2026", "crossref",
+        )
+        db.conn.execute(
+            """UPDATE papers SET cr_metadata_fetched_status='success', abstract='Abstract',
+               abstract_source='openalex', mineru_defer_reason='publisher_cooldown'"""
+        )
+        db.add_fulltext_locations(doi, [
+            {"url": "https://doi.org/" + doi, "version": "publishedVersion"},
+            {"pdf_url": "https://example.org/preprint.pdf", "version": "submittedVersion",
+             "is_oa": True},
+        ], source="openalex")
+        assert not db.get_pending_publisher_papers("aps", skip_crossref_abstract=True)
+        db.update_relevance_screen(doi, "B", "[]", "high", "", "success", "now")
+        assert not db.get_relevance_screen_candidates(require_pdf_url=False)
+        assert db.get_e2_failures("", 1, 25)[1] == 0
+        assert db.get_pending_publisher_papers("aps", skip_crossref_abstract=True)
+        item = phase_c._entry(db.conn.execute(phase_c._QUEUE).fetchone())
+        assert item["reason"] == "待核实出版状态" and not item["accepted"]
+        assert not db.conn.execute("SELECT 1 FROM article_reviews").fetchone()
+        db.add_fulltext_locations(doi, [
+            {"pdf_url": "https://example.org/final.pdf", "version": "publishedVersion",
+             "is_oa": True},
+        ], source="openalex")
+        assert db.get_relevance_screen_candidates(require_pdf_url=False)
+        assert db.get_e2_failures("", 1, 25)[1] == 1
+        assert not db.get_pending_publisher_papers("aps", skip_crossref_abstract=True)
+
+
+def test_accepted_recheck_survives_abstract_and_failed_attempt(tmp_path):
+    """After seven days a stored abstract must not suppress the publication check."""
+    doi = "10.1103/test"
+    with DatabaseClient(tmp_path / "papers.db") as db:
+        db.init_db_papers()
+        _insert(db, doi, "aps")
+        db.conn.execute(
+            """UPDATE papers SET abstract='Evidence', cr_metadata_fetched_status='success',
+               pdf_url='https://journals.aps.org/pdf/old'"""
+        )
+        db.update_relevance_screen(doi, "A", "[]", "high", "", "success", "now")
+        db.update_mineru_error(doi, "not_yet_published: Accepted Paper", "skipped", "now")
+        db.defer_accepted(doi, APS)
+        db.conn.execute("UPDATE papers SET accepted_until=0")
+        db.release_accepted()
+        assert db.get_pending_publisher_papers("aps", skip_crossref_abstract=True)
+        assert not db.get_relevance_screen_candidates(require_pdf_url=False)
+        db.record_publisher_page_failure(doi, "timeout", "now", "navigation_timeout")
+        assert not db.get_relevance_screen_candidates(require_pdf_url=False)
+        db.update_publisher_page(doi, "Abstract", "[]", "https://journals.aps.org/pdf/final",
+                                 "2026", "success", "now")
+        assert db.get_relevance_screen_candidates(require_pdf_url=False)[0]["doi"] == doi

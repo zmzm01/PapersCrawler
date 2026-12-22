@@ -19,14 +19,16 @@ from fastapi import HTTPException
 from article_evidence import _record
 from common import clean_extracted_text
 from db.database import DatabaseClient
+from db.sql import PUBLICATION_CHECK_SQL
 from pipeline.base import SCRAPER_MAP
 from pipeline.phase_e2 import PUBLISHER_DOMAINS
 
 _LIMIT = 20
 _LOCK = threading.Lock()
-_QUEUE = """
+_QUEUE = f"""
 SELECT p.id, p.doi, p.title, p.journal, p.publisher, p.abstract, p.pdf_url,
        p.article_filter, p.article_type, p.accepted_until,
+       p.id IN (SELECT id FROM papers WHERE {PUBLICATION_CHECK_SQL}) AS publication_check,
        (SELECT html_sha256 FROM article_reviews r WHERE r.doi=p.doi
         AND html_sha256 IS NOT NULL ORDER BY id DESC LIMIT 1) AS sample_hash,
        (SELECT reason FROM article_reviews r WHERE r.doi=p.doi AND action='suggest'
@@ -36,7 +38,7 @@ SELECT p.id, p.doi, p.title, p.journal, p.publisher, p.abstract, p.pdf_url,
        p.publisher_page_retry_count AS retries, p.publisher_page_retry_after AS retry_after,
        p.publisher_page_fetched_error AS error, coalesce(l.retry_at, 0) AS publisher_until
 FROM papers p LEFT JOIN publisher_rate_limits l ON l.publisher = p.publisher
-WHERE (coalesce(p.article_filter, 'keep') <> 'keep' OR p.publisher_page_fetched_status = 'failed' OR
+WHERE (publication_check OR coalesce(p.article_filter, 'keep') <> 'keep' OR p.publisher_page_fetched_status = 'failed' OR
        (p.publisher_page_fetched_status = 'pending' AND
         (coalesce(p.publisher_page_failure_kind, '') <> '' OR
          trim(coalesce(p.publisher_page_fetched_error, '')) <> '')))
@@ -62,6 +64,8 @@ def _entry(row):
     paper["until"] = until
     paper["release"] = datetime.fromtimestamp(until).strftime("%m-%d %H:%M:%S")
     paper["reason"] = _REASONS.get(paper["kind"], paper["kind"] or "抓取失败")
+    if paper["publication_check"] and not paper["kind"]:
+        paper["reason"] = "待核实出版状态"
     paper["doi_url"] = "https://doi.org/" + quote(paper["doi"], safe="/")
     return paper
 
@@ -84,7 +88,7 @@ def _queue_context(db, search, publisher, state, page, enabled, safe_url):
         )
         paper["cooling"] = paper["until"] > now
         paper["archived"] = paper["article_filter"] not in (None, "keep")
-        paper["uncertain"] = (
+        paper["uncertain"] = paper["publication_check"] or (
             not paper["archived"] and not paper["article_filter"]
             and paper["publisher"] == "science"
             and "research article" not in (paper["article_type"] or "").lower().replace("-", " ")
