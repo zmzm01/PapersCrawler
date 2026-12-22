@@ -1,0 +1,1 @@
+"""Manual report delivery."""

@@ -9,7 +9,7 @@
     # 每日调度（Phase A-RSS/A-CR/B/C/E/E2/E3/F）
     python tools/run_pipeline.py --daily
 
-    # 每周调度（Phase G/H）
+    # 每周调度（Phase G）
     python tools/run_pipeline.py --weekly
 
     # 全流程强制（包含 SKIP 的阶段）
@@ -29,7 +29,7 @@
     # 每天 2:00 每日运行
     0 2 * * * cd /path/to/PapersCrawler && python tools/run_pipeline.py --daily
 
-    # 每周日 20:00（Asia/Shanghai）报告生成 + 邮件
+    # 每周日 20:00（Asia/Shanghai）报告生成
     0 20 * * 7 cd /path/to/PapersCrawler && python tools/run_pipeline.py --weekly
 
 无图形界面服务器需配合 xvfb-run（Phase C 需要虚拟显示器）::
@@ -88,7 +88,7 @@ def _build_parser() -> argparse.ArgumentParser:
         epilog=(
             "示例:\n"
             "  %(prog)s --daily          每日调度 (A-RSS/A-CR/B/C/E/E2/E3/F)\n"
-            "  %(prog)s --weekly         每周调度 (G/H)\n"
+            "  %(prog)s --weekly         每周调度 (G)\n"
             "  %(prog)s --all            全流程强制（含 SKIP 阶段）\n"
             "  %(prog)s --phases A,B     仅执行 Phase A、B\n"
             "  %(prog)s --daily --dry-run 干跑预览\n"
@@ -104,7 +104,7 @@ def _build_parser() -> argparse.ArgumentParser:
     mode.add_argument(
         "--weekly",
         action="store_true",
-        help="每周调度：Phase G/H（默认尊重 SKIP_PHASE_* 配置）",
+        help="每周调度：Phase G（默认尊重 SKIP_PHASE_* 配置）",
     )
     mode.add_argument(
         "--all",

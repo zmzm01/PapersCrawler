@@ -2,7 +2,7 @@
 T3 真实测试：发送一封真实测试邮件。
 
 用法:
-  python tests/real/real_email.py
+  python -m extensions.email.tests.real_email
 
 前置条件:
   - .env 已配置真实的 SMTP 凭证
@@ -13,15 +13,19 @@ T3 真实测试：发送一封真实测试邮件。
   - 不会自动加入生产收件人列表（仅用第一个地址）
 """
 
-import os
 import sys
 
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "src"))
+from extensions.email.mail_config import (
+    _load_environment,
+    load_email_config,
+    load_email_recipients,
+)
+from extensions.email.sender import EmailSender
 
 
 def main():
-    from config import load_email_config
-
+    """显式发送真实测试邮件给首个启用的收件人。"""
+    _load_environment()
     cfg = load_email_config()
     if not cfg:
         print("[SKIP] SMTP not configured in .env (SMTP_HOST/SMTP_USERNAME/SMTP_PASSWORD)")
@@ -34,15 +38,14 @@ def main():
         print("[SKIP] SMTP credentials not configured in .env")
         return 0
 
-    to_addrs = cfg.get("to_addrs", [])
+    to_addrs = load_email_recipients()
     if not to_addrs:
-        print("[SKIP] .env has no SMTP_TO_ADDRS")
+        print("[SKIP] No enabled recipient")
         return 0
 
     # 仅发送到第一个地址（通常是自己的地址）
     test_addr = to_addrs[0]
 
-    from processors.email_sender import EmailSender
 
     sender = EmailSender(
         smtp_host=cfg["smtp_host"],

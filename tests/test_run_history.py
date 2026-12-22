@@ -153,7 +153,7 @@ def test_history_separates_metadata_failures_and_pdf_deferrals(tmp_path):
 
 
 def test_optional_diagnostics_do_not_change_final_counts(tmp_path):
-    """Optional exports and unconfigured mail remain distinct from failures."""
+    """Optional exports and skipped tasks remain distinct from failures."""
     from pipeline.run_history import record_phase_issue
 
     with DatabaseClient(tmp_path / "papers.db") as database:
@@ -161,9 +161,9 @@ def test_optional_diagnostics_do_not_change_final_counts(tmp_path):
         capture = RunHistoryCapture(database.conn)
         database._run_history_capture = capture
         record_phase_issue(database, "G", "export", PermissionError("permission denied: secret"))
-        record_phase_issue(database, "H", "no recipients")
+        record_phase_issue(database, "C", "publisher disabled")
         history, _ = capture.collect()
         assert history["phase_issues"]["G"] == {"export · permission_error": 1}
-        assert history["phase_issues"]["H"] == {"no recipients · skipped": 1}
+        assert history["phase_issues"]["C"] == {"publisher disabled · skipped": 1}
         assert not sum(history["failure_counts"].values())
         assert "secret" not in json.dumps(history)

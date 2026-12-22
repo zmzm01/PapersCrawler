@@ -23,7 +23,6 @@ from pipeline import (
     phase_e3,
     phase_f,
     phase_g,
-    phase_h,
 )
 from processors.paper_relevance import LLMAPICallError
 from sources.crossref import NotFoundError
@@ -1210,8 +1209,8 @@ def test_phase_f_summary_paths_and_formula_helper(monkeypatch, tmp_path):
     }
 
 
-def test_phase_g_and_h_early_and_delivery_paths(monkeypatch, tmp_path):
-    """Report generation and email delivery use isolated fake integrations."""
+def test_phase_g_skipped_and_empty(monkeypatch, tmp_path):
+    """Skipped and empty reports require no integrations."""
 
     class EmptyDB:
         def get_papers_for_report(self, adjacent_since=""):
@@ -1221,27 +1220,6 @@ def test_phase_g_and_h_early_and_delivery_paths(monkeypatch, tmp_path):
     assert phase_g.phase_g_report(EmptyDB(), tmp_path / "a", tmp_path / "u") is None
     monkeypatch.setattr(phase_g.CFG, "SKIP_PHASE_G", False)
     assert phase_g.phase_g_report(EmptyDB(), tmp_path / "a", tmp_path / "u") is None
-
-    template_dir = tmp_path / "email"
-    template_dir.mkdir()
-    monkeypatch.setattr(phase_h, "EMAIL_TEMPLATE_DIR", template_dir)
-    assert (
-        phase_h._render_email_template("missing", report_title="fallback") == "fallback"
-    )
-    (template_dir / "bad.html").write_text("{missing}", encoding="utf-8")
-    assert phase_h._render_email_template("bad", report_title="fallback") == "fallback"
-    (template_dir / "ok.html").write_text("Hello {name}", encoding="utf-8")
-    assert phase_h._render_email_template("ok", name="world") == "Hello world"
-
-    class NoopDB:
-        def get_publisher_page_stats(self, days):
-            return {}
-
-    monkeypatch.setattr(phase_h.CFG, "SKIP_PHASE_H", True)
-    assert phase_h.phase_h_email(NoopDB(), tmp_path) is None
-    monkeypatch.setattr(phase_h.CFG, "SKIP_PHASE_H", False)
-    monkeypatch.setattr(phase_h, "load_email_config", dict)
-    assert phase_h.phase_h_email(NoopDB(), tmp_path) is None
 
 
 def test_phase_g_auto_and_selected_report_paths(monkeypatch, tmp_path):
@@ -1296,97 +1274,3 @@ def test_phase_g_auto_and_selected_report_paths(monkeypatch, tmp_path):
         database, tmp_path / "auto", tmp_path / "user", doi_list=["10/report"]
     )
     assert list((tmp_path / "user").glob("*.md"))
-
-
-def test_phase_h_sends_report_and_no_update(monkeypatch, tmp_path):
-    """Email phase renders metadata and covers both message variants."""
-    sent = []
-
-    class FakeSender:
-        def __init__(self, **kwargs):
-            self.kwargs = kwargs
-
-        def send(self, *args, **kwargs):
-            sent.append((args, kwargs))
-
-    class DB:
-        def get_publisher_page_stats(self, days):
-            return {
-                "aps": {"failed": 3, "success": 1},
-                "disabled": {"failed": 0, "success": 2},
-            }
-
-    config = {
-        "username": "user@example.com",
-        "password": "secret",
-        "smtp_host": "smtp",
-        "smtp_port": 25,
-        "from_addr": "user@example.com",
-    }
-    monkeypatch.setattr(phase_h.CFG, "SKIP_PHASE_H", False)
-    monkeypatch.setattr(phase_h.CFG, "EMAIL_TEMPLATE_NAME", "default")
-    monkeypatch.setattr(phase_h.CFG, "PUBLISHER_MAX_CONSECUTIVE_FAILURES", 3)
-    monkeypatch.setattr(phase_h, "load_email_config", lambda: config)
-    monkeypatch.setattr(phase_h, "load_email_recipients", lambda: ["to@example.com"])
-    monkeypatch.setattr(
-        phase_h,
-        "load_publishers",
-        lambda: [
-            {"id": "a", "name": "J", "publisher": "aps"},
-            {"id": "b", "name": "J", "publisher": "aps"},
-            {"id": "off", "enabled": False, "publisher": "disabled"},
-        ],
-    )
-    monkeypatch.setattr(
-        phase_h,
-        "load_keywords",
-        lambda: {
-            "scope_definition": {"s": {"topics": ["laser — topic"]}},
-            "keyword_catalog": [{"terms": ["<plasma>"]}],
-        },
-    )
-    monkeypatch.setattr(phase_h, "build_scope_block", lambda *args, **kwargs: "<scope>")
-    monkeypatch.setattr(phase_h, "EmailSender", FakeSender)
-    report = tmp_path / "report.md"
-    report.write_text("## Paper\n**DOI** 10/x\n", encoding="utf-8")
-    phase_h.phase_h_email(DB(), tmp_path, report_path=report)
-    assert sent and sent[-1][1]["attachments"] == [str(report)]
-    sent.clear()
-    phase_h.phase_h_email(DB(), tmp_path, report_path=None)
-    assert sent and "No Updates" in sent[-1][0][0]
-
-
-def test_phase_h_propagates_smtp_failure(monkeypatch, tmp_path):
-    """An actual SMTP failure must make the pipeline phase fail."""
-    class FailingSender:
-        def __init__(self, **kwargs):
-            pass
-
-        def send(self, *args, **kwargs):
-            raise RuntimeError("SMTP unavailable")
-
-    class DB:
-        def get_publisher_page_stats(self, days):
-            return {}
-
-    monkeypatch.setattr(phase_h.CFG, "SKIP_PHASE_H", False)
-    monkeypatch.setattr(phase_h.CFG, "EMAIL_TEMPLATE_NAME", "default")
-    monkeypatch.setattr(phase_h.CFG, "PUBLISHER_MAX_CONSECUTIVE_FAILURES", 3)
-    monkeypatch.setattr(
-        phase_h,
-        "load_email_config",
-        lambda: {
-            "username": "user@example.com",
-            "password": "secret",
-            "smtp_host": "smtp",
-            "smtp_port": 25,
-            "from_addr": "user@example.com",
-        },
-    )
-    monkeypatch.setattr(phase_h, "load_email_recipients", lambda: ["to@example.com"])
-    monkeypatch.setattr(phase_h, "load_publishers", list)
-    monkeypatch.setattr(phase_h, "load_keywords", dict)
-    monkeypatch.setattr(phase_h, "EmailSender", FailingSender)
-
-    with pytest.raises(RuntimeError, match="SMTP unavailable"):
-        phase_h.phase_h_email(DB(), tmp_path)

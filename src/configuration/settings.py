@@ -6,7 +6,7 @@ import os
 from .providers import _apply_provider
 
 
-def _apply_settings(runtime, settings, data_dir):
+def _apply_settings(runtime, settings):
     """Apply settings in startup order to the supplied namespace."""
     if not settings:
         return
@@ -16,12 +16,11 @@ def _apply_settings(runtime, settings, data_dir):
     _apply_openalex(runtime, settings)
     _apply_source_access(runtime, settings)
     _apply_formula(runtime, settings.get("formula_fix", {}))
-    _apply_email(runtime, settings, data_dir)
 
 
 def _apply_pipeline(runtime, settings):
     skip = settings.get("skip_phases", {})
-    for phase in ("A_RSS", "A_CR", "B", "C", "E", "E2", "E3", "F", "G", "H"):
+    for phase in ("A_RSS", "A_CR", "B", "C", "E", "E2", "E3", "F", "G"):
         if phase in skip:
             setattr(runtime, f"SKIP_PHASE_{phase}", skip[phase])
 
@@ -280,15 +279,3 @@ def _apply_formula(runtime, formula_cfg):
         "force",
         runtime.FORCE_FORMULA_FIX,
     )
-
-
-def _apply_email(runtime, settings, data_dir):
-    # 邮件模板配置
-    email_cfg = settings.get("email", {})
-    email_default = email_cfg.get("template", "default")
-    runtime.EMAIL_TEMPLATE_DEFAULT = email_default
-    email_override = data_dir / "email_template_override.txt"
-    if email_override.exists():
-        runtime.EMAIL_TEMPLATE_NAME = email_override.read_text(encoding="utf-8").strip()
-    else:
-        runtime.EMAIL_TEMPLATE_NAME = email_default

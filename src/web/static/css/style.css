@@ -872,25 +872,6 @@ h3 {
 /* Sidebar icons */
 .sidebar-nav li a i { flex: 0 0 1.3rem; text-align: center; }
 
-/* ── Subscriptions page ──────────────────────────────────────────── */
-.send-report-bar { margin-bottom: 1.25rem; display: flex; gap: 0.75rem; align-items: center; flex-wrap: wrap; }
-.send-report-bar .save-status { margin-left: 0; }
-
-.sub-form { background: var(--card-bg); border: 1px solid var(--border); border-radius: 8px; padding: 1.25rem; margin-bottom: 1.5rem; display: flex; gap: 0.75rem; align-items: flex-end; flex-wrap: wrap; }
-.sub-form .form-group { margin-bottom: 0; }
-.sub-form label { font-size: 0.8rem; font-weight: 600; margin-bottom: 0.25rem; display: block; color: var(--text-muted); }
-.sub-form input { padding: 0.45rem 0.75rem; border: 1px solid var(--border); border-radius: 6px; font-size: 0.9rem; }
-.sub-form input[type="email"] { min-width: 220px; }
-.sub-form input[type="text"] { min-width: 140px; }
-
-.sub-table { width: 100%; border-collapse: collapse; background: var(--card-bg); border-radius: 8px; overflow: hidden; }
-.sub-table th, .sub-table td { padding: 0.6rem 1rem; text-align: left; border-bottom: 1px solid var(--border); font-size: 0.9rem; }
-.sub-table th { background: #f8fafc; font-weight: 600; font-size: 0.8rem; color: var(--text-muted); }
-.sub-table .td-actions { white-space: nowrap; display: flex; gap: 0.4rem; }
-.sub-table .active-badge { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 0.4rem; }
-.sub-table .active-badge.on { background: var(--success); }
-.sub-table .active-badge.off { background: var(--failed); }
-
 /* ── Prompt cards ──────────────────────────────────────────────── */
 .prompt-tabs { display: flex; flex-direction: column; gap: 1.25rem; }
 .prompt-card { background: var(--card-bg); border: 1px solid var(--border); border-radius: 8px; padding: 1rem; }

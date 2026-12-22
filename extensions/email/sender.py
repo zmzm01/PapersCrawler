@@ -1,5 +1,5 @@
 """
-email_sender.py
+sender.py
 ==============
 通过 SMTP 协议发送邮件报告。
 
@@ -16,10 +16,11 @@ email_sender.py
 
 import smtplib
 import time
+from contextlib import suppress
+from email import encoders
+from email.mime.base import MIMEBase
 from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
-from email.mime.base import MIMEBase
-from email import encoders
 from pathlib import Path
 
 
@@ -143,7 +144,5 @@ class EmailSender:
 
             finally:
                 if server is not None:
-                    try:
+                    with suppress(OSError):
                         server.quit()
-                    except Exception:
-                        pass

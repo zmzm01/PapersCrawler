@@ -1,5 +1,5 @@
 """
-Tests: Email sending (email_sender.py)
+Tests: Email sending (sender.py)
 
 Coverage:
   - EmailSender instantiation
@@ -9,12 +9,9 @@ Coverage:
 """
 
 import os
-import sys
 from unittest.mock import MagicMock, patch
 
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
-
-from processors.email_sender import EmailSender
+from extensions.email.sender import EmailSender
 
 # ---- Instantiation ----
 
@@ -152,17 +149,18 @@ def test_send_with_missing_attachment():
 
 def test_template_sections_share_configuration_and_escape_text(monkeypatch):
     """Use one configuration snapshot and escape labels in optional HTML."""
-    from pipeline import phase_h
+    from extensions.email import delivery
 
     publishers = MagicMock(return_value=[{"name": "A & B", "publisher": "<journal>"}])
     keywords = MagicMock(return_value={"scope_definition": None})
-    monkeypatch.setattr(phase_h, "load_publishers", publishers)
-    monkeypatch.setattr(phase_h, "load_keywords", keywords)
-    database = MagicMock()
-    database.get_publisher_page_stats.return_value = {
+    monkeypatch.setattr(delivery, "_load_publishers", publishers)
+    monkeypatch.setattr(delivery, "_load_keywords", keywords)
+    monkeypatch.setattr(delivery, "_read_yaml", lambda path: {})
+    stats = {
         "<journal>": {"failed": 0, "success": 2}
     }
-    sections = phase_h._template_sections(database)
+    monkeypatch.setattr(delivery, "_publisher_stats", lambda: stats)
+    sections = delivery._template_sections()
     publishers.assert_called_once()
     keywords.assert_called_once()
     assert "A &amp; B (&lt;journal&gt;)" in sections["journal_list"]
@@ -171,13 +169,14 @@ def test_template_sections_share_configuration_and_escape_text(monkeypatch):
 
 def test_template_keeps_threshold_after_bad_publisher_config(monkeypatch, caplog):
     """Optional list failures must not leave the template threshold undefined."""
-    from pipeline import phase_h
+    from extensions.email import delivery
 
-    monkeypatch.setattr(phase_h, "load_publishers", MagicMock(side_effect=ValueError))
-    monkeypatch.setattr(phase_h, "load_keywords", dict)
-    database = MagicMock()
-    database.get_publisher_page_stats.return_value = {}
-    sections = phase_h._template_sections(database)
-    assert sections["threshold"] == str(phase_h.CFG.PUBLISHER_MAX_CONSECUTIVE_FAILURES)
+    monkeypatch.setattr(delivery, "_load_publishers", MagicMock(side_effect=ValueError))
+    monkeypatch.setattr(delivery, "_load_keywords", dict)
+    monkeypatch.setattr(delivery, "_read_yaml", lambda path: {})
+    stats = {}
+    monkeypatch.setattr(delivery, "_publisher_stats", lambda: stats)
+    sections = delivery._template_sections()
+    assert sections["threshold"] == "3"
     assert sections["journal_list"] == ""
     assert "omitted journal list" in caplog.text

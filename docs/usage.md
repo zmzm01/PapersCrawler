@@ -64,8 +64,8 @@ python3.12 -m venv .venv
 | 参数 | 阶段 | 说明 |
 |---|---|---|
 | `--daily` | A-RSS/A-CR/B/C/E/E2/E3/F | 日常发现、抓取、全文判断和总结 |
-| `--weekly` | G/H | 报告生成和邮件推送 |
-| `--all` | A-RSS/A-CR/B/C/E/E2/E3/F/G/H | 忽略 `skip_phases` 全流程执行 |
+| `--weekly` | G | 报告生成 |
+| `--all` | A-RSS/A-CR/B/C/E/E2/E3/F/G | 忽略 `skip_phases` 全流程执行 |
 | `--phases A,B,C` | 指定阶段 | 只运行列出的阶段 |
 
 不传模式时等效于 `--all`。`--all` 会临时覆盖阶段 skip flag，执行所有阶段；发生阶段错误或初始化错误时返回退出码 1，成功返回 0。旧的 `src/main.py` 仅保留兼容用途；生产调度统一使用此入口。
@@ -96,7 +96,6 @@ skip_phases:
   E3: false
   F: false
   G: false
-  H: true
 ```
 
 `--daily` 和 `--weekly` 遵守这些开关；`--all` 忽略它们。每阶段处理上限由 `pipeline.max_papers_per_phase` 控制，按整个阶段计算而不是按 Publisher 重置，0 表示不限制。
@@ -128,7 +127,7 @@ CrossRef 的空字段不会覆盖 RSS 已有值；OpenAlex 同样只填补仍为
 
 ### 长期运行历史
 
-新运行的阶段诊断会记录发现失败的期刊、Crossref 与 OpenAlex 各自的错误分类、PDF 下载与 MinerU 解析的失败操作、延期原因、可选报告导出异常及邮件配置跳过原因。运行历史保留分类与计数，原始报错请按时间查当天日志。诊断和最终失败可能指向同一问题，不要相加。旧运行保留原汇总，可用 `tools/run_history.py --json` 查看已有字段。
+新运行的阶段诊断会记录发现失败的期刊、Crossref 与 OpenAlex 各自的错误分类、PDF 下载与 MinerU 解析的失败操作、延期原因、可选报告导出异常。运行历史保留分类与计数，原始报错请按时间查当天日志。诊断和最终失败可能指向同一问题，不要相加。旧运行保留原汇总，可用 `tools/run_history.py --json` 查看已有字段。
 
 每天的明细日志用于定位问题。运行完成后，内部 Dashboard 的「运行历史」与本地 CLI 可按日期、模式查询长期汇总。Dashboard 默认显示最近 30 天，展开记录可查看各阶段耗时、分类和回退。CLI 示例如下。
 
@@ -588,13 +587,9 @@ source_access:
 `.public.json` 结构化快照；只有指定 `--export-public` 才会同步到公开站点。
 预览不标记数据库，不影响下次 Phase G。
 
-### 发送指定报告
+### 可选邮件扩展
 
-```bash
-.venv/bin/python tools/send_report.py --report report_YYYYMMDD.md
-.venv/bin/python tools/send_report.py --report report_YYYYMMDD.md --recipients a@example.com,b@example.com
-.venv/bin/python tools/send_report.py --report report_YYYYMMDD.md --dry-run
-```
+每周和全量运行都在 Phase G 结束。旧版 `tools/send_report.py` 已迁至 `extensions/email/send_report.py`。旧配置和收件人文件无需搬迁。发送前可用 `.venv/bin/python extensions/email/send_report.py --report report_YYYYMMDD.md --dry-run` 查看计划。配置、发送、独立测试与故障排查见[邮件扩展手册](../extensions/email/README.md)。
 
 ## 关键词管理与效果评估
 
@@ -722,10 +717,6 @@ V4 Pro，不换掉主判 Flash，也不使用 GOAT 中用量成本过高的 GPT-
 | `DEEPSEEK_API_KEY` | DeepSeek 官方 API Key |
 | `LLM_BASE_URL` / `LLM_MODEL_LIST` | 仅供旧 LLM 配置兼容 |
 | `PAPERSCRAWLER_LOG_DIR` | 可选日志目录覆盖；测试默认自动指向临时目录 |
-| `SMTP_HOST/PORT/USE_TLS` | SMTP 连接 |
-| `SMTP_USERNAME/PASSWORD` | SMTP 凭据 |
-| `SMTP_FROM_ADDR` | 发件人 |
-| `SMTP_TO_ADDRS` | 逗号分隔的回退收件人 |
 | `NTFY_BASE_URL/TOPIC/TOKEN` | ntfy 连接和凭据 |
 
 ### `configs/settings.yaml`
@@ -734,12 +725,11 @@ V4 Pro，不换掉主判 Flash，也不使用 GOAT 中用量成本过高的 GPT-
 
 | 组 | 关键字段 |
 |---|---|
-| `skip_phases` | A_RSS、A_CR、B、C、E、E2、E3、F、G、H |
+| `skip_phases` | A_RSS、A_CR、B、C、E、E2、E3、F、G |
 | `llm` | active_provider、providers、复核/全文行为、并发、重试与熔断 |
 | `fulltext_download` | daily_max、publisher_daily_max、delay_min/max_seconds |
 | `pipeline` | CrossRef 回溯、处理上限、Nature 过滤、非研究过滤、解释页开关 |
 | `source_access` | 阶段预算、页面延迟、摘要短路、失败熔断、Bot 冷却、来源路由和共享代理 |
-| `email` | 模板名 |
 | `formula_fix` | skip、force、concurrent_max、max_repair_rounds |
 | `ntfy` | enabled、timeout、title、priority |
 
@@ -840,19 +830,6 @@ PYTHONPATH=src /path/to/paperscrawler-venv/bin/python \
 
 `summary.yaml` 的 Phase F 输出为 schema v4。一句话结论使用 `one_sentence`，速读要点为 `highlights`，可选详解为 `detail_sections`。后两者是 `{title, text}` 条目数组，具体标题由模型按文章决定。详解没有额外信息时可输出空数组。缺少有效结论或有效速读条目会触发总结失败。已有本地自定义 prompt 的部署应按 `configs/prompts/summary.yaml.example` 更新到 v4。公开方法页和 Phase F 使用同一份生效提示词。
 
-### 邮件收件人
-
-`data/email.yaml`：
-
-```yaml
-recipients:
-  - email: user@example.com
-    name: "User"
-    enabled: true
-```
-
-文件缺失或 YAML 解析失败时回退到 `.env` 的 `SMTP_TO_ADDRS`。空文件、空列表或全部禁用会得到空收件人列表。
-
 ### `journal_overrides.json`
 
 `data/journal_overrides.json` 是可选期刊覆写。每日/每周调度不读取；`tools/run_pipeline.py --all` 的 Phase A 会读取，缺少字段时回退 `publishers.yaml`。
@@ -871,7 +848,6 @@ recipients:
 | `evaluate_relevance.py` | 计算 benchmark 或人工审核集的相关性指标 |
 | `reevaluate_recent_relevance.py` | 按入库或判断日期重评，保存逐篇新旧结果与续跑 journal |
 | `finalize_relevance_reassessment.py` | 仅处理重评 cohort 的全文/总结并按原 DOI 集合刷新本地报告 |
-| `send_report.py` | 发送指定报告 |
 | `import_local_pdf.py` | 导入本地 PDF 到 E2 队列 |
 | `fix_summary_formulas.py` | 修复总结中的 LaTeX |
 | `convert_md_to_pdf.py` | Markdown → 静态 KaTeX HTML → Prince PDF |
@@ -962,8 +938,8 @@ Firefox 查看器读取会继续尝试，并以 `delivery=firefox_pdf_viewer` �
 
 ```bash
 .venv/bin/python tools/run_pipeline.py --daily       # A-F
-.venv/bin/python tools/run_pipeline.py --weekly      # G-H
-.venv/bin/python tools/run_pipeline.py --all         # A-H，忽略 skip_phases
+.venv/bin/python tools/run_pipeline.py --weekly      # G
+.venv/bin/python tools/run_pipeline.py --all         # A-G，忽略 skip_phases
 .venv/bin/python tools/run_pipeline.py --phases E,E2,E3,F
 .venv/bin/python tools/run_pipeline.py --daily --dry-run
 ```
@@ -1246,7 +1222,6 @@ PYTHONPATH=src /path/to/paperscrawler-venv/bin/python \
 
 | 工具 | 常用命令 |
 |---|---|
-| `send_report.py` | `.venv/bin/python tools/send_report.py --report report_YYYYMMDD.md [--dry-run]` |
 | `import_local_pdf.py` | `.venv/bin/python tools/import_local_pdf.py --doi <DOI> --pdf <PATH>` |
 | `fix_summary_formulas.py` | `.venv/bin/python tools/fix_summary_formulas.py [--doi DOI] [--publisher NAME] [--dry-run] [--force]` |
 | `dedup_doi_case.py` | `.venv/bin/python tools/dedup_doi_case.py --dry-run`；确认后去掉 `--dry-run` 执行一次性迁移 |
@@ -1317,8 +1292,8 @@ bash tests/real/run_all.sh
 ```
 
 覆盖率命令使用仓库根目录的 `.coveragerc`：统计 `src/` 的行和分支覆盖，显示未覆盖行，
-并以 80% 作为失败门槛。T1/T2 测试通过 mock 隔离浏览器、LLM、MinerU、SMTP 和 CrossRef；
-T3 会消耗真实 API/SMTP 配额，谨慎运行。当前覆盖率报告用于发现重试、异常和配置边界，
+并以 80% 作为失败门槛。T1/T2 测试通过 mock 隔离浏览器、LLM、MinerU 和 CrossRef；
+T3 会消耗真实 API 配额，谨慎运行。当前覆盖率报告用于发现重试、异常和配置边界，
 不把真实服务连通性误当作离线覆盖。
 
 ### 流水线不动
@@ -1358,12 +1333,6 @@ Phase F 会把缺少有效一句话结论或有效速读要点的 v4 响应标�
 历史 success 结果先运行 `fix_summary_formulas.py --dry-run` 查看候选，再去掉
 `--dry-run` 执行修复。若内容本身不完整（例如除一句话外全部为 `未提供`），使用
 `reset-summary --dois DOI` 后运行 `tools/run_pipeline.py --phases F`，不要只依赖公式修复。
-
-### SMTP 失败
-
-日志出现 `Phase H: omitted` 时，可按提示检查期刊、关键词、领域描述或来源统计。相关区块会留空，邮件发送结果需另看 SMTP 日志。
-
-检查 SMTP 凭据、`data/email.yaml` 中是否有启用收件人、Phase H 是否被跳过，并查看日志和垃圾邮件箱。实际发送失败会使 Phase H 标记为 failed，统一 CLI 返回退出码 1；未配置邮件或收件人时仍按配置性跳过处理。
 
 ### WebUI 启动失败
 

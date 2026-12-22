@@ -1,13 +1,11 @@
 """
-Tests for tools/run_pipeline.py and tools/send_report.py.
+Tests for tools/run_pipeline.py.
 
 覆盖:
   - run_pipeline --dry-run --all 不实际调用 run_pipeline
   - run_pipeline --phases A,B 解析为 ['A', 'B']
   - run_pipeline --phases "" 处理为无阶段
   - run_pipeline --daily 调用 run_daily
-  - send_report --report missing.md 退出码 2 且日志含 "not found"
-  - send_report 调用 phase_h_email 并传递正确的 to_addrs 和 report_path
 
 测试策略:
   - 使用 subprocess 验证退出码和输出
@@ -21,7 +19,6 @@ from datetime import datetime
 from pathlib import Path
 from unittest.mock import call, patch
 
-import pytest
 
 # 项目根目录
 ROOT = Path(__file__).resolve().parent.parent
@@ -61,21 +58,6 @@ def _run_cli(script: str, args: list[str]) -> subprocess.CompletedProcess:
         env=env,
         timeout=30,
     )
-
-
-@pytest.fixture
-def isolated_report(tmp_path, monkeypatch):
-    """Keep the report CLI and its database migrations inside a temporary directory."""
-    import config
-    from tools import send_report
-
-    monkeypatch.setattr(config, "DB_PATH", tmp_path / "papers.db")
-    monkeypatch.setattr(send_report, "AUTO_REPORT_DIR", tmp_path / "auto")
-    monkeypatch.setattr(send_report, "USER_REPORT_DIR", tmp_path / "user")
-    send_report.AUTO_REPORT_DIR.mkdir()
-    report = send_report.AUTO_REPORT_DIR / "report_test.md"
-    report.write_text("# Test Report", encoding="utf-8")
-    return report
 
 
 # ===================================================================
@@ -227,50 +209,3 @@ def test_auto_reset_uses_bot_aware_publisher_reset():
         tools.run_pipeline.CFG.PUBLISHER_BOT_MAX_RETRIES,
         force_bot_blocks=False,
     )
-
-
-# ===================================================================
-# send_report 测试
-# ===================================================================
-
-def test_send_report_missing_file_exit_code_2():
-    """不存在的报告文件应导致退出码 2 且日志含 'not found'."""
-    result = _run_cli(
-        "tools/send_report.py",
-        ["--report", "nonexistent_report_xyz.md"],
-    )
-    assert result.returncode == 2
-    combined = (result.stdout + result.stderr).lower()
-    assert "not found" in combined
-
-
-def test_send_report_calls_phase_h_email_with_correct_args(isolated_report):
-    """The CLI passes the report and explicitly selected recipients to Phase H."""
-    from tools import send_report
-
-    with patch.object(send_report, "phase_h_email") as mock_email:
-        send_report.main([
-            "--report", isolated_report.name,
-            "--recipients", "a@x.com,b@y.com",
-            "--log-level", "DEBUG",
-        ])
-
-    mock_email.assert_called_once()
-    assert mock_email.call_args.kwargs["report_path"] == isolated_report
-    assert mock_email.call_args.kwargs["to_addrs"] == ["a@x.com", "b@y.com"]
-
-
-def test_send_report_default_recipients_fallback(isolated_report):
-    """Only use configured recipients when the CLI omits the recipient list."""
-    from tools import send_report
-
-    recipients = ["default@x.com"]
-    with (
-        patch.object(send_report, "phase_h_email") as mock_email,
-        patch.object(send_report, "load_email_recipients", return_value=recipients) as mock_load,
-    ):
-        send_report.main(["--report", isolated_report.name, "--log-level", "DEBUG"])
-
-    mock_email.assert_called_once()
-    mock_load.assert_called_once()
-    assert mock_email.call_args.kwargs["to_addrs"] == recipients

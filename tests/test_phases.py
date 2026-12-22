@@ -14,7 +14,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 def test_all_phase_modules_importable():
     """Each pipeline phase module should import without errors."""
     from pipeline import phase_a, phase_b, phase_c
-    from pipeline import phase_e, phase_e2, phase_f, phase_g, phase_h
+    from pipeline import phase_e, phase_e2, phase_f, phase_g
     assert phase_a is not None
     assert phase_b is not None
     assert phase_c is not None
@@ -22,7 +22,6 @@ def test_all_phase_modules_importable():
     assert phase_e2 is not None
     assert phase_f is not None
     assert phase_g is not None
-    assert phase_h is not None
 
 
 def test_runner_importable():
@@ -61,13 +60,3 @@ def test_phase_g_signature():
     assert "db" in param_names
     assert "auto_dir" in param_names
     assert "user_dir" in param_names
-
-
-def test_phase_h_signature():
-    """phase_h_email should accept (db, auto_dir)."""
-    from pipeline.phase_h import phase_h_email
-    import inspect
-    sig = inspect.signature(phase_h_email)
-    param_names = list(sig.parameters.keys())
-    assert "db" in param_names
-    assert "auto_dir" in param_names

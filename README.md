@@ -3,7 +3,7 @@
 > **学术论文自动追踪与推送系统**
 
 通过 7 个独立的出版社适配器追踪 25 个核心期刊的新文章，用 LLM 判相关、用 MinerU 解析 PDF 全文本，
-再按需加载全文，由 LLM 并发生成结构化总结，最终通过邮件/静态报告站点推送给研究组。研究领域聚焦
+再按需加载全文，由 LLM 并发生成结构化总结，最终通过静态报告站点推送给研究组。研究领域聚焦
 **激光/等离子体/束流物理及束流辐照应用**（加速器方向），可由 `configs/keywords.yaml` 自定义。
 
 报告分为核心推荐 A、方法参考 B 和邻近观察 C；新增邻近方向统一放在 C，
@@ -33,7 +33,7 @@ RSS / Crossref → 元数据补全与文章类型筛选 → 标题和摘要初�
 - **持续追踪**。RSS 与 Crossref 双源发现，OpenAlex 补充元数据。覆盖 APS、AIP、Nature、Science、Optica、Cambridge 和 IOP。
 - **人工处理中心**。按 DOI 或出版社复核抓取失败，区分非研究栏目、已录用待发表和访问故障。记录判定依据，可选留存 HTML，更新规则后离线重放。
 - **全文与相关性**。下载前分流待核实出版状态的 APS 论文，按日控制下载配额，复用通过首尾检查的本地 PDF，支持批量补传 PDF 和单篇重试。初筛和全文终审分开，支持人工审核、重复提交保护和历史重评。
-- **周报与发布**。生成带公式的结构化解读、Markdown 和静态报告站点，支持邮件、移动端速读和历史报告重建。WebUI 可查看分阶段进度和七日入库趋势，在手机上筛选论文、补传 PDF，按来源浏览和下载报告。渲染组件不可用时可阅读原文。
+- **周报与发布**。生成带公式的结构化解读、Markdown 和静态报告站点，支持移动端速读和历史报告重建。WebUI 可查看分阶段进度和七日入库趋势，在手机上筛选论文、补传 PDF，按来源浏览和下载报告。渲染组件不可用时可阅读原文。
 - **来源质量**。从 WebUI 侧栏按出版社比较 Phase C 和 E2 的访问结果，按 DOI 查询单篇恢复历史。WebUI 补传 PDF 时自动核对 DOI。详见[来源质量](docs/usage.md#来源质量)。
 - **运行诊断**。SQLite 记录各阶段状态。WebUI 可按来源查看失败、延期与恢复情况，定时任务可选 ntfy 汇总。
 
@@ -63,9 +63,9 @@ xvfb-run -a .venv/bin/python tools/run_pipeline.py --all      # 无头服务器�
 未安装 `uv` 时，也可以用 `python3.12 -m venv .venv` 创建环境，再执行
 `.venv/bin/python -m pip install -r requirements.txt`。
 
-`--all` 会强制执行 A-RSS/A-CR/B/C/E/E2/E3/F/G/H，即使配置中某阶段被 skip；流水线发生阶段错误时 CLI 返回非零退出码，便于 cron 监控。
+`--all` 会强制执行 A-RSS/A-CR/B/C/E/E2/E3/F/G，即使配置中某阶段被 skip；流水线发生阶段错误时 CLI 返回非零退出码，便于 cron 监控。
 
-如只需查看已有记录，可以直接启动 WebUI。完整流水线会访问外部服务，并可能触发已配置的邮件和通知。
+如只需查看已有记录，可以直接启动 WebUI。完整流水线会访问外部服务，并可能触发已配置的ntfy 通知。
 
 启动 [WebUI](docs/usage.md#webui) 查看流水线、论文和报告：
 
@@ -83,6 +83,7 @@ LOG_LEVEL=INFO PYTHONPATH=src .venv/bin/python -m uvicorn src.web.app:app --host
 | 处理失败论文 | [Phase C 人工处理](docs/usage.md#phase-c-人工处理中心) · [PDF 补传](docs/usage.md#pdf-下载失败或需要手动导入) |
 | 判断期刊栏目或定位来源异常 | [期刊与来源案例](docs/publisher-cases.md) |
 | 理解流水线、[数据库模块](docs/design.md#sqlite-客户端的模块分工)与数据模型 | [架构设计](docs/design.md) |
+| 手动发送已有报告 | [可选邮件扩展](extensions/email/README.md) |
 | 查看近期改动与验证记录 | [任务记录](docs/tasks.md) · [历史归档](docs/archive/) |
 
 ## 技术栈
@@ -109,7 +110,7 @@ WebUI 可用 [systemd 用户服务](deploy/systemd/paperscrawler-web.service) �
 bash tests/real/run_all.sh                            # T3 真实 API 集成测试（需 .env）
 ```
 
-覆盖率默认统计 `src/`，不触发真实浏览器、LLM、SMTP 或 PDF 服务；`.coveragerc` 当前以
+覆盖率默认统计 `src/`，不触发真实浏览器、LLM 或 PDF 服务；`.coveragerc` 当前以
 80%（含分支）作为可执行门槛。真实 API 测试会消耗配额，通常只在离线测试通过后运行。
 
 ## License

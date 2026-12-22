@@ -4,7 +4,7 @@ PapersCrawler CLI entry point.
 Usage:
     python src/main.py
 
-Runs the full pipeline (Phases A through H).
+Runs the full pipeline (Phases A through G).
 For selective phase execution, use pipeline/runner.run_phases().
 """
 

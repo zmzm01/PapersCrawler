@@ -104,7 +104,6 @@ def _build_defaults():
     runtime.SKIP_PHASE_E3 = False
     runtime.SKIP_PHASE_F = False
     runtime.SKIP_PHASE_G = False
-    runtime.SKIP_PHASE_H = True
     runtime.LLM_CONCURRENT_MAX = 20
     runtime.FORMULA_FIX_CONCURRENT_MAX = 10
     runtime.FORMULA_FIX_MAX_REPAIR_ROUNDS = 1
@@ -188,9 +187,7 @@ def _build_defaults():
     runtime.SKIP_FORMULA_FIX = False
     runtime.FORCE_FORMULA_FIX = False
 
-    # ---------- 邮件模板 ----------
-    runtime.EMAIL_TEMPLATE_DEFAULT = "default"
-    runtime.EMAIL_TEMPLATE_NAME = "default"
+    # ---------- 全文下载 ----------
     runtime.FULLTEXT_DOWNLOAD_DAILY_MAX = 3
     runtime.FULLTEXT_DOWNLOAD_PUBLISHER_MAX = 2
     runtime.FULLTEXT_DOWNLOAD_DELAY_MIN = 30

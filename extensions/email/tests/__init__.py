@@ -1,0 +1,1 @@
+"""Isolated mail extension checks."""

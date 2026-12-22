@@ -17,7 +17,7 @@
 重评工具支持按初筛/终审发生日期选取全部类别的 `--judged-window` 模式，
 保留人工审核保护、原 cohort 冻结及逐篇新旧判断记录，用于规则调整后的周内完整重跑。
 
-PapersCrawler 自动追踪配置的学术期刊，经过元数据补全、Publisher 页面抓取、两阶段相关性判断、PDF/MinerU 解析和 LLM 总结后，生成周报并通过邮件或静态站点发布。
+PapersCrawler 自动追踪配置的学术期刊，经过元数据补全、Publisher 页面抓取、两阶段相关性判断、PDF/MinerU 解析和 LLM 总结后，生成周报并通过静态站点发布。
 
 - 研究范围由 `configs/keywords.yaml` 定义。
 - 全文获取依赖使用者已有的机构访问权限，不提供绕过付费墙的功能。
@@ -49,8 +49,8 @@ src/
   sources/               RSS、CrossRef、Publisher 抓取
     publisher.py         出版社抓取类与异常的统一导入入口
     publishers/          共享抓取逻辑与各出版社适配器
-  pipeline/              Phase A/B/C/E/E2/E3/F/G/H
-  processors/            LLM、MinerU、报告、邮件和通知
+  pipeline/              Phase A/B/C/E/E2/E3/F/G
+  processors/            LLM、MinerU、报告和通知
   web/                   FastAPI WebUI
     routes/              按功能划分的 FastAPI 路由
     shared.py            数据库连接、模板与路径检查
@@ -63,9 +63,9 @@ tools/
   keyword_audit.py      关键词目录校验与语料覆盖审计
   sample_relevance_audit.py 旧初筛结果的确定性分层抽样
   evaluate_relevance.py 相关性 benchmark 评分
-  send_report.py        指定报告邮件发送
   import_local_pdf.py   手动导入 PDF
   export_public_reports.py 公开 JSON 导出
+extensions/email/       独立的手动报告投递工具
 report-site/
   src/                  PapersCrawler 独立 Astro 报告站点源码
   scripts/sync-reports.mjs 构建前同步并校验报告 JSON
@@ -99,7 +99,6 @@ report-site/
 | E3 | 正文相关性终审 | `llm_relevance_*` |
 | F | LLM 结构化总结 | `llm_summary_*` |
 | G | 自动报告和解释页 | `data/reports/auto/` |
-| H | SMTP 邮件推送 | 邮件及附件 |
 
 E2 按候选记录预热超时和 Accepted Paper 信号，并沿用 `fulltext_download_events.details_json` 保存最终尝试的诊断。预热监听器只在当前候选的文章页导航期间存在。候选级日志保留 DOI 与来源，子请求仅按域名和资源类型汇总。
 
@@ -170,7 +169,6 @@ LLM。清洗顺序是 HTML/XML 实体解码（包括双重编码的 `&amp;#xD;`�
 | `relevance_audit_reviews` | 摘要门禁抽查的追加式人工标签；不参与有效相关性分类 |
 | `relevance_audit_cohorts` | 抽查总体规模、筛选条件、seed、分层方法与样本哈希；阻止同名批次被替换或追加 |
 | `skipped_dois` | 永久跳过的非研究文章 DOI |
-| `data/email.yaml` | Phase H 收件人配置 |
 | `data/mineru_output/.../full.md` | MinerU 全文，供 E3/F/人工审核读取 |
 
 人工审核不覆盖 `papers` 中的 LLM 原始结果；同一 DOI 的最新审核记录按最大 `id` 作为当前审核结果。
@@ -186,12 +184,11 @@ LLM。清洗顺序是 HTML/XML 实体解码（包括双重编码的 `&amp;#xD;`�
 
 | 文件 | 内容 |
 |---|---|
-| `.env` | LLM endpoint/API Key、模型目录 URL、MinerU Token、CrossRef 邮箱、SMTP 和 ntfy topic/token |
-| `configs/settings.yaml` | 阶段开关、模型、配额、延迟、重试、邮件、通知 |
+| `.env` | LLM endpoint/API Key、模型目录 URL、MinerU Token、CrossRef 邮箱和 ntfy topic/token |
+| `configs/settings.yaml` | 阶段开关、模型、配额、延迟、重试、通知 |
 | `configs/publishers.yaml` | 期刊、RSS、ISSN、Publisher 和启用状态 |
 | `configs/keywords.yaml` | `context_gates`、`irrelevant_fields`、`keyword_catalog`、`scope_definition` |
 | `configs/prompts/*.yaml` | relevance、summary、formula fix Prompt |
-| `data/email.yaml` | 收件人及 `enabled` 状态 |
 | `data/journal_overrides.json` | 可选期刊覆写，仅 `--all` 的 Phase A 读取 |
 
 阶段开关位于 `configs/settings.yaml` 的 `skip_phases`。`--daily` / `--weekly` 遵守开关，`--all` 使用 `force=True` 忽略开关；强制运行期间只临时覆盖运行时 flag，阶段结束后恢复原配置。
@@ -204,10 +201,10 @@ LLM。清洗顺序是 HTML/XML 实体解码（包括双重编码的 `&amp;#xD;`�
 | 文件 | 职责 |
 |---|---|
 | `defaults.py` | 在加载 dotenv 后构建启动默认值，为五个模型角色分别创建独立字典 |
-| `loaders.py` | 读取 YAML、关键词、SMTP 配置和收件人 |
+| `loaders.py` | 读取 YAML 和关键词 |
 | `prompts.py` | 总结提示词后备文本、研究范围和 JSON 示例渲染 |
 | `providers.py` | 校验 Provider、协议、模型与凭据，应用重试和复核参数 |
-| `settings.py` | 按顺序应用 Provider、流水线、下载、OpenAlex、来源访问、公式和邮件设置 |
+| `settings.py` | 按顺序应用 Provider、流水线、下载、OpenAlex、来源访问、公式设置 |
 
 `reload_config()` 以启动默认值的深拷贝构造临时配置，再读取总结提示词和 YAML。参数校验抛出异常时，原配置保持不变。成功后更新原有 `CFG` 实例并清理临时字段，删除的 YAML 字段恢复默认值。消费者通过 `from config import CFG` 获取对象，使用时读取属性。嵌套角色字典会被替换，调用方不应跨重载缓存字典引用。
 
@@ -397,7 +394,7 @@ Node 脚本先以唯一占位符保护 `\(...\)` 与 `\[...\]`，防止 Markdown
 生产入口统一为 `tools/run_pipeline.py`：
 
 - `--daily`：A-RSS/A-CR/B/C/E/E2/E3/F。
-- `--weekly`：G/H。
+- `--weekly`：G。
 - `--all`：全部阶段，忽略阶段开关。
 - `--phases A,B,...`：按需运行指定阶段。
 - 旧的 `src/main.py` 仅保留兼容用途；`tools/schedule_daily.py` 和 `tools/schedule_weekly.py` 已删除，生产调度统一使用 `tools/run_pipeline.py`。
@@ -523,9 +520,9 @@ Phase G 输出：
 - `report_YYYYMMDD.md`：自动 Markdown 报告。
 - `report_YYYYMMDD_explained.html`：Prompt 和判定依据解释页，可由 `pipeline.generate_explained_html` 控制。
 
-Phase H 每次发送只读取一次期刊和关键词配置。报告邮件与无更新通知共用渲染和发送逻辑。可选区块出现数据格式错误时只记录区块和异常类型，保留邮件主体。SMTP 异常仍向上抛出。
+邮件投递是[可选扩展](../extensions/email/README.md)。主流水线止于 Phase G，没有邮件阶段、收件人加载或 SMTP 测试。扩展独立读取生成的报告，详细模板可以只读查询现有统计。旧运行记录原样保留。
 
-Phase H 从 `data/email.yaml` 读取收件人，失败时回退 `.env` 的 `SMTP_TO_ADDRS`。ntfy 只在运行结束时发送一条面向 Web App 的 Markdown 汇总，按区块展示运行概览、所有阶段耗时、E/E3 相关性状态与 A/B/C/D 分类、F 总结状态、问题示例和连续失败提醒。连续失败提醒读取 `fulltext_download_events`，按同一个 DOI 的本地日期计算，仅对 E2 PDF/MinerU 失败提供连续 2/3 天提醒；不同 DOI 不合并，通知失败不影响流水线。
+ntfy 只在运行结束时发送一条面向 Web App 的 Markdown 汇总，按区块展示运行概览、所有阶段耗时、E/E3 相关性状态与 A/B/C/D 分类、F 总结状态、问题示例和连续失败提醒。连续失败提醒读取 `fulltext_download_events`，按同一个 DOI 的本地日期计算，仅对 E2 PDF/MinerU 失败提供连续 2/3 天提醒；不同 DOI 不合并，通知失败不影响流水线。
 
 通知正文使用 ntfy Web App 当前支持的 Markdown 子集：消息 `title` 由 ntfy 标题区域展示，正文不重复标题，仅使用首行状态 emoji、加粗分区标签、列表、引用块、行内代码和代码块；脱敏错误示例必须放在 fenced code block（三个反引号）中，不使用裸文本、标题、多级标题、表格、水平分隔线、HTML 或 `<details>` 等扩展。成功正文首行以 `✅` 开头，有问题以 `⚠️` 开头。请求仍设置 `Markdown: yes` 与 `Content-Type: text/markdown`，消息上限保守保持 3500 UTF-8 bytes，以适应 ntfy 默认 4096 bytes 限制。移动端不是当前排版目标，客户端不支持 Markdown 时会看到原始标记文本。
 
@@ -611,14 +608,13 @@ Phase F 队列省略全文，按需回读数据库。总结和公式修复的在
 
 ## 测试和迁移
 
-- 发信 CLI 的离线测试将报告目录和 SQLite 路径一起指向 pytest 临时目录，模拟邮件发送。仅替换发件函数仍会触发数据库初始化。
 - 在 [代码检查](usage.md#代码检查) 中列出本项目使用的 Ruff 规则和依赖检查命令。
 
 - T1/T2：`pytest tests/ -v`，完全离线。
 - 覆盖率：`pytest tests/ --cov=src --cov-branch --cov-report=term-missing`；`.coveragerc`
-  统计应用源码的行/分支覆盖，门槛为 80%。外部浏览器、LLM、MinerU、邮件和 HTTP 依赖必须
+  统计应用源码的行/分支覆盖，门槛为 80%。外部浏览器、LLM、MinerU 和 HTTP 依赖必须
   通过 fake/mock 验证成功、重试、跳过和失败路径，不能要求 T1/T2 触网。
-- T3：`bash tests/real/run_all.sh`，需要真实 API/SMTP 配置。
+- T3：`bash tests/real/run_all.sh`，需要真实 API 配置。
 - SQLite 新字段由 `init_db_papers()` 自动迁移。
 - 修改研究范围后使用 `reset-relevance`，不要手工直接改状态字段。
 

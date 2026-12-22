@@ -20,7 +20,7 @@ from pipeline.runner import DAILY_PHASES, WEEKLY_PHASES  # noqa: E402
 import pipeline.runner as runner  # noqa: E402
 
 # Phase keys registered inside run_phases() — kept in sync manually.
-PHASE_MAP_KEYS = {"A-RSS", "A-CR", "B", "C", "E", "E2", "E3", "F", "G", "H"}
+PHASE_MAP_KEYS = {"A-RSS", "A-CR", "B", "C", "E", "E2", "E3", "F", "G"}
 
 
 def test_daily_phases_subset_of_phase_map():
@@ -33,6 +33,7 @@ def test_daily_phases_subset_of_phase_map():
 
 def test_weekly_phases_subset_of_phase_map():
     """WEEKLY_PHASES must only reference phases registered in phase_map."""
+    assert WEEKLY_PHASES == ["G"]
     assert set(WEEKLY_PHASES).issubset(PHASE_MAP_KEYS), (
         f"WEEKLY_PHASES references unregistered phases: "
         f"{set(WEEKLY_PHASES) - PHASE_MAP_KEYS}"
@@ -65,30 +66,29 @@ def test_force_runs_configured_skipped_phases_and_restores_flags(tmp_path, monke
             "E3": "phase_e3_fulltext_relevance",
             "F": "phase_f_llm_summary",
             "G": "phase_g_report",
-            "H": "phase_h_email",
         }[phase_name]
         phase_mocks[phase_name] = Mock()
         monkeypatch.setattr(runner, attribute, phase_mocks[phase_name])
 
     for skip_attribute in runner._PHASE_KEY_MAP.values():
         monkeypatch.setattr(runner.CFG, skip_attribute, False)
-    monkeypatch.setattr(runner.CFG, "SKIP_PHASE_H", True)
+    monkeypatch.setattr(runner.CFG, "SKIP_PHASE_G", True)
 
-    def assert_h_is_temporarily_enabled(*_args):
+    def assert_g_is_temporarily_enabled(*_args):
         """The phase sees the forced runtime override, not the config flag."""
-        assert runner.CFG.SKIP_PHASE_H is False
+        assert runner.CFG.SKIP_PHASE_G is False
 
-    phase_mocks["H"].side_effect = assert_h_is_temporarily_enabled
+    phase_mocks["G"].side_effect = assert_g_is_temporarily_enabled
 
     result = runner.run_phases(force=True)
 
     expected_order = [
-        "A-RSS", "A-CR", "B", "C", "E", "E2", "E3", "F", "G", "H",
+        "A-RSS", "A-CR", "B", "C", "E", "E2", "E3", "F", "G",
     ]
     assert [phase.name for phase in result.phase_results] == expected_order
     assert all(mock.called for mock in phase_mocks.values())
     assert result.status == "partial"
-    assert runner.CFG.SKIP_PHASE_H is True
+    assert runner.CFG.SKIP_PHASE_G is True
 
 
 def test_runner_explains_exact_failure_counts(tmp_path, monkeypatch, caplog):

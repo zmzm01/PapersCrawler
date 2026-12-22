@@ -87,7 +87,7 @@ _PHASE_KEY_MAP = {
     "A-RSS": "SKIP_PHASE_A_RSS", "A-CR": "SKIP_PHASE_A_CR",
     "B": "SKIP_PHASE_B", "C": "SKIP_PHASE_C",
     "E": "SKIP_PHASE_E", "E2": "SKIP_PHASE_E2", "E3": "SKIP_PHASE_E3",
-    "F": "SKIP_PHASE_F", "G": "SKIP_PHASE_G", "H": "SKIP_PHASE_H",
+    "F": "SKIP_PHASE_F", "G": "SKIP_PHASE_G",
 }
 
 
@@ -102,7 +102,7 @@ def _phase_skip_override(phase_key, force):
     Parameters
     ----------
     phase_key : str
-        Registered phase name such as ``"H"`` or ``"A-RSS"``.
+        Registered phase name such as ``"G"`` or ``"A-RSS"``.
     force : bool
         Whether this invocation must ignore the configured skip flag.
     """
@@ -128,7 +128,6 @@ from pipeline.phase_e2 import phase_e2_mineru
 from pipeline.phase_e3 import phase_e3_fulltext_relevance
 from pipeline.phase_f import phase_f_llm_summary
 from pipeline.phase_g import phase_g_report
-from pipeline.phase_h import phase_h_email
 
 
 def run_phases(phase_list=None, force=False, mode="custom"):
@@ -184,7 +183,6 @@ def run_phases(phase_list=None, force=False, mode="custom"):
             "E3": (phase_e3_fulltext_relevance, [db], force or not effective_skip["E3"]),
             "F": (phase_f_llm_summary, [db], force or not effective_skip["F"]),
             "G": (phase_g_report, [db, AUTO_REPORT_DIR, USER_REPORT_DIR], force or not effective_skip["G"]),
-            "H": (phase_h_email, [db, AUTO_REPORT_DIR], force or not effective_skip["H"]),
         }
 
         if phase_list is None:
@@ -317,7 +315,7 @@ def run_pipeline(force=False, run_all=False):
 # ── 便捷方法：每日/每周调度 ─────────────────────────────────────────
 
 DAILY_PHASES = ["A-RSS", "A-CR", "B", "C", "E", "E2", "E3", "F"]
-WEEKLY_PHASES = ["G", "H"]
+WEEKLY_PHASES = ["G"]
 
 
 def run_daily():
@@ -335,9 +333,9 @@ def run_daily():
 
 
 def run_weekly():
-    """每周运行：报告生成 → 邮件推送。
+    """每周运行：报告生成。
 
-    等价于依次执行 Phase G / H。
+    等价于执行 Phase G。
     尊重 settings.yaml 中的 SKIP_PHASE_* 配置（CLI 模式，force=False）。
 
     典型 cron 用法:

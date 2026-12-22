@@ -23,7 +23,6 @@ _resolve_llm_provider = providers._resolve_llm_provider
 _SUMMARIES_PROMPT_FALLBACK = prompts._SUMMARIES_PROMPT_FALLBACK
 build_default_prompt = prompts.build_default_prompt
 build_scope_block = prompts.build_scope_block
-load_email_config = loaders.load_email_config
 
 # 从 .env 文件加载密钥（如不存在则静默跳过）
 load_dotenv()
@@ -65,8 +64,6 @@ REPORT_DIR = DATA_DIR / "reports"                # 报告根目录
 AUTO_REPORT_DIR = DATA_DIR / "reports" / "auto"  # 自动日报目录 (Phase G 自动)
 USER_REPORT_DIR = DATA_DIR / "reports" / "user"  # 用户自选报告目录 (Web UI)
 
-# 邮件模板目录
-EMAIL_TEMPLATE_DIR = BASE_DIR / "templates" / "email"
 # 报告模板目录（Markdown/HTML，paper_report_generator.py 加载）
 REPORT_TEMPLATE_DIR = BASE_DIR / "templates" / "report"
 PUBLIC_EXPORT_DIR = Path(
@@ -121,31 +118,13 @@ def load_keywords():
     return loaders._read_keywords(CONFIG_DIR / "keywords.yaml")
 
 
-def load_email_recipients():
-    """
-    加载邮件收件人列表。
-
-    优先从 data/email.yaml 读取（每条 {email, name, enabled}，仅保留 enabled=true）。
-    文件缺失或解析失败时回退到 SMTP_TO_ADDRS，空文件或全部禁用时返回空列表。
-
-    Returns
-    -------
-    list[str]
-        收件人邮箱地址列表。
-    """
-    recipients = loaders._read_recipients(DATA_DIR / "email.yaml")
-    if recipients is None:
-        return load_email_config().get("to_addrs", [])
-    return recipients
-
-
 CFG = defaults._build_defaults()
 _CFG_DEFAULTS = copy.deepcopy(vars(CFG))
 
 
 def _apply_settings(settings):
     """Apply a partial override to the live configuration."""
-    _apply_runtime_settings(CFG, settings, DATA_DIR)
+    _apply_runtime_settings(CFG, settings)
 
 
 def _reset_config_defaults():
@@ -171,7 +150,7 @@ def reload_config():
     """
     candidate = SimpleNamespace(**copy.deepcopy(_CFG_DEFAULTS))
     candidate.SUMMARIES_PROMPT = load_prompt("summary") or _SUMMARIES_PROMPT_FALLBACK
-    _apply_runtime_settings(candidate, load_settings(), DATA_DIR)
+    _apply_runtime_settings(candidate, load_settings())
     _publish(vars(candidate))
 
 
