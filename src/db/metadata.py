@@ -7,10 +7,58 @@ from datetime import datetime
 from common import clean_extracted_text
 
 from .models import DataBaseDOINotExists, FetchStatus
+from .sql import ACCEPTED_RECHECK_SQL
+
+_APS_RECHECK_DUE = f"""
+    publisher='aps' AND cr_metadata_fetched_status='success'
+    AND mineru_pdf_manual=0 AND aps_vor_url IS NULL
+    AND (aps_vor_checked_at IS NULL OR aps_vor_checked_at<=?)
+    AND ((article_filter='accepted' AND accepted_until<=?)
+         OR ({ACCEPTED_RECHECK_SQL}))
+"""
 
 
 class MetadataMixin:
     """Merge Crossref, OpenAlex and publisher metadata."""
+
+    def due_aps_rechecks(self, limit):
+        """Select due APS manuscripts, including those already released by Phase C.
+
+        Parameters
+        ----------
+        limit : int
+            Remaining Crossref request budget.
+
+        Returns
+        -------
+        list[str]
+            DOIs ordered by oldest successful check first.
+        """
+        now = time.time()
+        rows = self.conn.execute(
+            f"""SELECT doi FROM papers WHERE {_APS_RECHECK_DUE}
+                ORDER BY aps_vor_checked_at, accepted_until, id LIMIT ?""",
+            (now - 7 * 86400, now, limit),
+        )
+        return [row["doi"] for row in rows]
+
+    def record_aps_recheck(self, doi, url):
+        """Save a hint without changing publication or download eligibility.
+
+        Parameters
+        ----------
+        doi : str
+            Manuscript identifier.
+        url : str or None
+            Matching APS version-of-record URL, if present.
+        """
+        now = time.time()
+        with self.conn:
+            self.conn.execute(
+                f"""UPDATE papers SET aps_vor_checked_at=?, aps_vor_url=?
+                    WHERE doi=? AND {_APS_RECHECK_DUE}""",
+                (now, url, doi, now - 7 * 86400, now),
+            )
 
     def update_crossref_metadata(self, doi, title, authors_json, published,
                                  abstract="", fulltext_links=None):

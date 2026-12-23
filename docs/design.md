@@ -475,7 +475,9 @@ Phase C 的 replay 操作依据当前 DOI 关联最新样本，校验 SHA-256 �
 
 article_reviews 是追加写入的判定历史，保留 DOI、期刊、标题、出版社、操作、原因、备注、来源、原过滤状态、时间、页面栏目及 DOI 核验结果。article_review_html 按 SHA-256 去重保存 gzip BLOB，与判定记录用 html_sha256 关联。人工操作与队列状态在同一事务中提交。样本用于后续离线回放，不渲染页面脚本，不自动从单条意见推广规则。
 
-APS 解析器只读取嵌入脚本中 apsPageData 的 JSON，核对 content.id 并识别 pageType。article_filter=accepted 时，papers.accepted_until 记录七天后的 Unix 时间，Phase C 启动时释放到期记录。与非研究排除、出版社级冷却分别管理。
+APS 解析器只读取嵌入脚本中 apsPageData 的 JSON，核对 content.id 并识别 pageType。article_filter=accepted 时，papers.accepted_until 记录七天后的 Unix 时间，Phase C 启动时释放到期记录。与非研究排除、出版社级冷却分别管理。Phase B 可根据 Crossref 正式版线索调整到期复查优先级，仍由 Phase C 核实。
+
+`papers.aps_vor_checked_at`（REAL）保存最近一次成功补查的 Unix 时间，`aps_vor_url`（TEXT）仅保存同一 DOI 在 link.aps.org 的文章链接或 harvest.aps.org 的全文链接，要求 Crossref 标记为 `vor`。两列允许为空。再次判为 Accepted 或人工更改决定时清空线索。网络返回后重新校验资格，避免覆盖人工处理。线索只用于 Phase C 排序，不能单独解除 E2 限制。历史复查按最近一次有效判定识别，保存样本不会覆盖该判定。
 
 papers.article_filter（TEXT）记录排除依据，NULL 表示未排除，keep 表示人工保留。article_type（TEXT）保存 RSS 或 Europe PMC 类型证据，article_checked（REAL）为类型查询的 Unix 时间。排除不删除 papers，也不改变原流程状态。旧版 skipped_dois 中已删除的历史论文无法通过此入口恢复。
 

@@ -54,7 +54,7 @@ def _serve(client, route, calls):
     calls.append(url.path)
     headers = {
         key: value for key, value in request.headers.items()
-        if key in {"content-type", "x-confirm-doi"}
+        if key in {"content-type", "x-confirm-doi", "x-paper-version"}
     }
     response = client.request(
         request.method, request.url, content=request.post_data_buffer,
@@ -151,6 +151,24 @@ def test_web_ui(tmp_path, monkeypatch):
         with shared.open_database() as database:
             assert database.conn.execute("SELECT COUNT(*) FROM relevance_reviews").fetchone()[0] == 1
         _check_uploads(page, tmp_path)
+        with shared.open_database() as database:
+            doi = "10.1103/test"
+            database.insert_rss_basicinfo(
+                doi, "Publication check", "https://doi.org/" + doi, "Journal", "aps", "2026",
+            )
+            database.defer_accepted(doi)
+            database.conn.execute("UPDATE papers SET accepted_until=0 WHERE doi=?", (doi,))
+            database.release_accepted()
+        page.goto("http://testserver/phase-c?publisher=aps&state=recheck")
+        _check_layout(page)
+        page.locator('[data-action="edit"]').click()
+        page.fill(".pc-editor textarea", "Only an abstract")
+        page.locator('[data-action="save"]').click()
+        page.get_by_text("摘要已保存。", exact=False).wait_for()
+        page.fill('.pc-editor input[type="url"]', "https://journals.aps.org/prl/pdf/" + doi)
+        page.locator('[data-action="save"]').click()
+        page.locator(".pc-message a").click()
+        page.get_by_text("没有符合条件的待处理论文。").wait_for()
         page.goto("http://testserver/report?source=user&show=report_today.md")
         assert page.locator("#report-content pre").inner_text() == "# user <b>text</b>"
         assert page.locator("#report-download-link").get_attribute("href").endswith("?source=user")

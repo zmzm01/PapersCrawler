@@ -494,7 +494,7 @@ class SchemaMixin:
     def ensure_article_filter_columns(self):
         """Add reversible publication decisions without rewriting existing rows."""
         for column in ("article_filter TEXT", "article_type TEXT", "article_checked REAL",
-                       "accepted_until REAL"):
+                       "accepted_until REAL", "aps_vor_checked_at REAL", "aps_vor_url TEXT"):
             self._add_column_if_missing(column)
         self.conn.executescript("""
             CREATE TABLE IF NOT EXISTS article_review_html (

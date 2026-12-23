@@ -19,7 +19,7 @@ from fastapi import HTTPException
 from article_evidence import _record
 from common import clean_extracted_text
 from db.database import DatabaseClient
-from db.sql import PUBLICATION_CHECK_SQL
+from db.sql import ACCEPTED_RECHECK_SQL, PUBLICATION_CHECK_SQL
 from pipeline.base import SCRAPER_MAP
 from pipeline.phase_e2 import PUBLISHER_DOMAINS
 
@@ -27,7 +27,8 @@ _LIMIT = 20
 _LOCK = threading.Lock()
 _QUEUE = f"""
 SELECT p.id, p.doi, p.title, p.journal, p.publisher, p.abstract, p.pdf_url,
-       p.article_filter, p.article_type, p.accepted_until,
+       p.article_filter, p.article_type, p.accepted_until, p.aps_vor_url,
+       p.id IN (SELECT id FROM papers WHERE {ACCEPTED_RECHECK_SQL}) AS was_accepted,
        p.id IN (SELECT id FROM papers WHERE {PUBLICATION_CHECK_SQL}) AS publication_check,
        (SELECT html_sha256 FROM article_reviews r WHERE r.doi=p.doi
         AND html_sha256 IS NOT NULL ORDER BY id DESC LIMIT 1) AS sample_hash,
@@ -60,12 +61,12 @@ def _entry(row):
         until = max(until, datetime.fromisoformat(paper["retry_after"]).timestamp())
     paper["accepted"] = paper["article_filter"] == "accepted"
     paper["recheck"] = datetime.fromtimestamp(paper["accepted_until"]).strftime(
-        "%Y-%m-%d") if paper["accepted_until"] else ""
+        "%Y-%m-%d %H:%M") if paper["accepted_until"] is not None else ""
     paper["until"] = until
     paper["release"] = datetime.fromtimestamp(until).strftime("%m-%d %H:%M:%S")
     paper["reason"] = _REASONS.get(paper["kind"], paper["kind"] or "抓取失败")
     if paper["publication_check"] and not paper["kind"]:
-        paper["reason"] = "待核实出版状态"
+        paper["reason"] = "到期复查" if paper["was_accepted"] else "待核实出版状态"
     paper["doi_url"] = "https://doi.org/" + quote(paper["doi"], safe="/")
     return paper
 
@@ -87,8 +88,9 @@ def _queue_context(db, search, publisher, state, page, enabled, safe_url):
             and paper["publisher"] in SCRAPER_MAP
         )
         paper["cooling"] = paper["until"] > now
+        paper["due"] = paper["accepted_until"] is not None and paper["accepted_until"] <= now
         paper["archived"] = paper["article_filter"] not in (None, "keep")
-        paper["uncertain"] = paper["publication_check"] or (
+        paper["uncertain"] = (paper["publication_check"] and not paper["was_accepted"]) or (
             not paper["archived"] and not paper["article_filter"]
             and paper["publisher"] == "science"
             and "research article" not in (paper["article_type"] or "").lower().replace("-", " ")
@@ -99,6 +101,8 @@ def _queue_context(db, search, publisher, state, page, enabled, safe_url):
     groups = {
         "": ("待处理", active),
         "review": ("待判定", [paper for paper in active if paper["uncertain"]]),
+        "recheck": ("到期复查", [paper for paper in active
+                                if paper["publication_check"] and paper["was_accepted"]]),
         "ready": ("可重试", [p for p in active if p["supported"] and not p["cooling"]]),
         "cooling": ("冷却中", [paper for paper in active if paper["cooling"]]),
         "accepted": ("待正式发表", [paper for paper in results if paper["accepted"]]),
@@ -191,7 +195,10 @@ def _save(db, paper, body):
             "UPDATE papers SET abstract = ?, abstract_source = 'manual' WHERE id = ?",
             (abstract, paper["id"]),
         )
-    complete = bool(abstract or (paper["abstract"] or "").strip())
+    needs_publication = not pdf_url and bool(db.conn.execute(
+        f"SELECT {PUBLICATION_CHECK_SQL} FROM papers WHERE id=?", (paper["id"],),
+    ).fetchone()[0])
+    complete = bool(abstract or (paper["abstract"] or "").strip()) and not needs_publication
     if complete:
         db.conn.execute(
             """UPDATE papers SET publisher_page_fetched_status = 'success',
@@ -200,10 +207,12 @@ def _save(db, paper, body):
                publisher_page_retry_after = NULL WHERE id = ?""",
             (str(datetime.now()), paper["id"]),
         )
+    version = ""
+    if not complete:
+        row = db.conn.execute(_QUEUE + " AND p.id = ?", (paper["id"],)).fetchone()
+        version = _entry(row)["version"]
     db.conn.commit()
-    return {"complete": complete, "version": _entry(db.conn.execute(
-        _QUEUE + " AND p.id = ?", (paper["id"],),
-    ).fetchone())["version"] if not complete else ""}
+    return {"complete": complete, "version": version, "needs_publication": needs_publication}
 
 
 def _retry(path, paper):
@@ -262,7 +271,8 @@ def _decision(db, paper, action, body):
         decision = {"exclude": "人工 · " + reason, "accepted": "accepted"}.get(action, "keep")
         until = time.time() + 7 * 86400 if action == "accepted" else None
         db.conn.execute(
-            "UPDATE papers SET article_filter=?, accepted_until=? WHERE id=?",
+            """UPDATE papers SET article_filter=?, accepted_until=?,
+               aps_vor_checked_at=NULL, aps_vor_url=NULL WHERE id=?""",
             (decision, until, paper["id"]),
         )
     db.conn.commit()

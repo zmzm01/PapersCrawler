@@ -135,6 +135,49 @@ def _fetch_openalex_fallbacks(db, fallback_tasks):
     )
 
 
+def _aps_vor_url(doi, metadata):
+    """Match an APS version of record to the requested DOI and publisher URL."""
+    raw = metadata.raw
+    if raw["DOI"].casefold() != doi.casefold():
+        raise ValueError("Crossref DOI mismatch")
+    expected = {
+        f"{scheme}://{path}".casefold()
+        for scheme in ("http", "https")
+        for path in (f"link.aps.org/article/{doi}",
+                     f"harvest.aps.org/v2/journals/articles/{doi}/fulltext")
+    }
+    for link in raw.get("link", []):
+        if link.get("content-version") == "vor" and link["URL"].casefold() in expected:
+            return link["URL"]
+    return None
+
+
+def _refresh_aps_rechecks(db, budget):
+    """Bound background lookups and leave normal Phase C checks independent."""
+    if not budget or not hasattr(type(db), "due_aps_rechecks"):
+        return
+    dois = db.due_aps_rechecks(min(20, budget))
+    if not dois:
+        return
+    found = 0
+    with CrossrefClient(mailto=CFG.CROSSREF_MAILTO, timeout=CFG.REQUEST_TIMEOUT,
+                        max_retries=1) as client:
+        for doi in dois:
+            try:
+                url = _aps_vor_url(doi, client.fetch_by_doi(doi))
+            except NotFoundError:
+                continue
+            except requests.RequestException as error:
+                logger.warning("APS recheck stopped [%s]: %s", doi, type(error).__name__)
+                break
+            except (ValueError, KeyError, TypeError, AttributeError) as error:
+                logger.warning("Invalid APS recheck [%s]: %s", doi, type(error).__name__)
+                continue
+            db.record_aps_recheck(doi, url)
+            found += int(bool(url))
+    logger.info("Phase B APS: %d selected, %d version-of-record hints", len(dois), found)
+
+
 def phase_b_crossref(db):
     """Enrich paper metadata via CrossRef API.
 
@@ -154,7 +197,9 @@ def phase_b_crossref(db):
     retries = []
     if CFG.OPENALEX_ENABLED and remaining and hasattr(type(db), "get_openalex_mismatches"):
         retries = db.get_openalex_mismatches(min(50, remaining))
+    recheck_budget = remaining - len(retries) if CFG.MAX_PAPERS_PER_PHASE else 20
     if not paper_tasks:
+        _refresh_aps_rechecks(db, recheck_budget)
         _fetch_openalex_fallbacks(db, [(doi, str(datetime.now())) for doi in retries])
         logger.info("Phase B: no pending Crossref papers")
         return
@@ -264,6 +309,7 @@ def phase_b_crossref(db):
     close_client = getattr(crClient, "close", None)
     if close_client:
         close_client()
+    _refresh_aps_rechecks(db, recheck_budget)
     logger.info(
         "Phase B done: %d processed, %d OpenAlex fallback queued",
         len(paper_tasks), len(openalex_fallback_tasks),

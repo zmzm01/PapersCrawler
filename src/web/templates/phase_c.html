@@ -32,6 +32,8 @@
 </form>
 {% if state == 'accepted' %}
 <p class="pc-note">已录用，尚未确认正式发表。到期后由下一次 Phase C 重新检查，若已正式发表也可手动恢复。</p>
+{% elif state == 'recheck' %}
+<p class="pc-note">曾标为 Accepted Paper，已进入复查队列。Crossref 正式版线索仅用于安排复查顺序，仍需核实出版社页面。</p>
 {% elif state == 'excluded' %}
 <p class="pc-note">已暂停自动处理，保留原始记录。恢复后按原进度继续，不再按类型自动排除。</p>
 {% elif state == 'review' %}
@@ -57,8 +59,9 @@
       </div>
     </div>
     <div class="pc-state">
+      {% if paper.aps_vor_url %}<small>Crossref 已有正式版线索</small>{% endif %}
       {% if paper.accepted %}
-      <small>Accepted Paper</small><strong>待正式发表</strong><small>{{ paper.recheck }} 起复查</small>
+      <small>Accepted Paper</small><strong>待正式发表</strong><small>{% if paper.due %}已到期，等待 Phase C 调度{% else %}{{ paper.recheck }} 起复查{% endif %}</small>
       {% elif paper.archived %}
       <small>排除依据</small><strong>{{ paper.article_filter }}</strong>
       {% else %}
@@ -67,7 +70,7 @@
         {% if paper.cooling %}冷却至 {{ paper.release }}{% elif paper.supported %}可重试{% else %}仅离线补录{% endif %}
       </span>
       {% if paper.publication_check %}
-      <small>核对文章页是否标有 Accepted Paper</small>
+      <small>{{ '曾标为 Accepted Paper，核对是否已正式发表' if paper.was_accepted else '核对文章页是否标有 Accepted Paper' }}</small>
       {% else %}
       <small>上次失败 {{ (paper.attempted or '时间未知')[:16]|replace('T',' ') }}</small>
       {% endif %}
@@ -97,8 +100,8 @@
     <label data-archive hidden><input type="checkbox" checked> 保存补录时一并留存该 HTML 作为本地样本。请确认文件不含敏感信息。</label>
     <label>摘要<textarea rows="6" maxlength="50000" placeholder="粘贴原文摘要。留空保留已有摘要。"></textarea></label>
     {% if paper.abstract %}<details><summary>已有摘要（留空保留）</summary><p>{{ paper.abstract }}</p></details>{% endif %}
-    <label>出版社 PDF 地址（可选）<input type="url" placeholder="https://…" maxlength="2048"></label>
-    <p class="text-muted">留空保留已有链接。缺少摘要时，仅保存 PDF 地址的论文会继续留在队列中。</p>
+    <label>出版社 PDF 地址{% if not paper.publication_check %}（可选）{% endif %}<input type="url" placeholder="https://…" maxlength="2048"></label>
+    <p class="text-muted">{% if paper.publication_check %}仅补录摘要仍会保留在核实队列。确认正式发表后请填写正式 PDF 地址。{% else %}留空保留已有链接。{% endif %}缺少摘要时，仅保存 PDF 地址的论文会继续留在队列中。</p>
     <button type="button" class="btn btn-primary" data-action="save">保存补录</button>
   </div>
   {% endif %}

@@ -275,3 +275,104 @@ def test_accepted_recheck_survives_abstract_and_failed_attempt(tmp_path):
         db.update_publisher_page(doi, "Abstract", "[]", "https://journals.aps.org/pdf/final",
                                  "2026", "success", "now")
         assert db.get_relevance_screen_candidates(require_pdf_url=False)[0]["doi"] == doi
+
+
+def test_due_aps_crossref_priority_and_manual_abstract(tmp_path, monkeypatch):
+    """Only a matching VOR promotes a recheck and an abstract cannot release E2."""
+    from types import SimpleNamespace
+
+    from pipeline import phase_b
+
+    path = tmp_path / "recheck.db"
+    first, second = "10.1103/first", "10.1103/second"
+    monkeypatch.setattr(phase_b.CFG, "SKIP_PHASE_B", False)
+    monkeypatch.setattr(phase_b.CFG, "OPENALEX_ENABLED", False)
+    monkeypatch.setattr(phase_b.CFG, "MAX_PAPERS_PER_PHASE", 1)
+    calls = []
+
+    def fetch(client, doi):
+        calls.append(doi)
+        return SimpleNamespace(raw={"DOI": doi.upper(), "link": [{
+            "URL": "https://link.aps.org/article/" + doi,
+            "content-version": "vor" if doi == second else "am",
+        }]})
+
+    monkeypatch.setattr(phase_b.CrossrefClient, "fetch_by_doi", fetch)
+    with DatabaseClient(path) as db:
+        db.init_db_papers()
+        for doi in (first, second):
+            _insert(db, doi, "aps")
+            db.update_relevance_screen(doi, "B", "[]", "high", "", "success", "now")
+            db.defer_accepted(doi)
+        db.conn.execute("UPDATE papers SET cr_metadata_fetched_status='success'")
+        assert not db.due_aps_rechecks(20)
+        db.conn.execute("UPDATE papers SET accepted_until=0")
+        phase_b.phase_b_crossref(db)
+        assert calls == [first]
+        db.release_accepted()
+        phase_b.phase_b_crossref(db)
+        assert calls == [first, second]
+        assert not db.due_aps_rechecks(20)
+        assert db.get_pending_publisher_papers("aps")[0]["doi"] == second
+        assert not db.get_relevance_screen_candidates(require_pdf_url=False)
+        context = phase_c._queue_context(db, "", "aps", "recheck", 1, {"aps"}, str)
+        assert context["matched"] == 2
+        assert not phase_c._queue_context(db, "", "aps", "review", 1, {"aps"}, str)["matched"]
+        target = next(item for item in context["papers"] if item["doi"] == second)
+        assert all(item["reason"] == "到期复查" for item in context["papers"])
+        db.conn.execute("UPDATE papers SET aps_vor_checked_at=0")
+        assert db.due_aps_rechecks(20) == [first]
+        db.defer_accepted(first)
+        db.conn.commit()
+
+    result = phase_c._process(path, target["id"], "save",
+                              target["version"],
+                              json.dumps({"abstract": "Only an abstract"}).encode())
+    assert result["needs_publication"] and not result["complete"]
+    with DatabaseClient(path) as db:
+        assert not db.get_relevance_screen_candidates(require_pdf_url=False)
+        row = db.conn.execute(phase_c._QUEUE + " AND p.doi=?", (second,)).fetchone()
+        assert row["abstract"] == "Only an abstract"
+        assert row["aps_vor_url"].endswith(second)
+    result = phase_c._process(
+        path, row["id"], "save", result["version"],
+        json.dumps({"pdf_url": "https://journals.aps.org/prl/pdf/" + second}).encode(),
+    )
+    assert result["complete"]
+    with DatabaseClient(path) as db:
+        assert db.get_relevance_screen_candidates()[0]["doi"] == second
+
+
+def test_recheck_network_errors_and_manual_override(tmp_path, monkeypatch):
+    """A failed refresh cannot replace metadata or override a later manual decision."""
+    from types import SimpleNamespace
+
+    import requests
+
+    from pipeline import phase_b
+
+    doi = "10.1103/test"
+    url = "https://link.aps.org/article/" + doi
+    with DatabaseClient(tmp_path / "test.db") as db:
+        db.init_db_papers()
+        _insert(db, doi, "aps")
+        db.defer_accepted(doi)
+        db.conn.execute(
+            "UPDATE papers SET accepted_until=0, cr_metadata_fetched_status='success'"
+        )
+        db.release_accepted()
+
+        def fail(client, identifier):
+            raise requests.Timeout()
+
+        monkeypatch.setattr(phase_b.CrossrefClient, "fetch_by_doi", fail)
+        phase_b._refresh_aps_rechecks(db, 20)
+        assert db.due_aps_rechecks(20) == [doi]
+        with pytest.raises(ValueError):
+            phase_b._aps_vor_url(doi, SimpleNamespace(raw={"DOI": "10.1103/other"}))
+        assert not phase_b._aps_vor_url(doi, SimpleNamespace(raw={
+            "DOI": doi, "link": [{"URL": url + "2", "content-version": "vor"}],
+        }))
+        db.conn.execute("UPDATE papers SET article_filter='keep'")
+        db.record_aps_recheck(doi, url)
+        assert not db.conn.execute("SELECT aps_vor_url FROM papers").fetchone()[0]

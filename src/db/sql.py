@@ -30,32 +30,38 @@ AND (relevance_screen_category IN ('A', 'B', 'C')
      OR (relevance_screen_category = 'D'
          AND lower(relevance_screen_confidence) = 'low'))
 """
+LAST_ACCEPTED_SQL = """
+(SELECT review.action FROM article_reviews AS review
+ WHERE review.doi = papers.doi
+   AND review.action IN ('accepted', 'keep', 'restore', 'exclude')
+ ORDER BY review.id DESC LIMIT 1) = 'accepted'
+"""
+
+ACCEPTED_RECHECK_SQL = f"""
+    article_filter IS NULL AND publisher_page_fetched_status IN ('pending', 'failed')
+    AND mineru_parse_status IN ('pending', 'failed') AND mineru_pdf_manual = 0
+    AND ({LAST_ACCEPTED_SQL})
+"""
+
 # A DOI landing page or a submitted preprint is not a published PDF.
 # Only request the extra publisher check after the relevance screen passes.
 PUBLICATION_CHECK_SQL = f"""
 (
-    publisher_page_fetched_status IN ('pending', 'failed')
-    AND article_filter IS NULL
-    AND mineru_parse_status = 'pending' AND mineru_pdf_manual = 0
-    AND (
-        (SELECT review.action FROM article_reviews AS review
-         WHERE review.doi = papers.doi
-           AND review.action IN ('accepted', 'keep', 'restore', 'exclude')
-         ORDER BY review.id DESC LIMIT 1) = 'accepted'
-        OR (
-            publisher = 'aps' AND ({E2_SCREEN_ELIGIBLE_SQL})
-            AND cr_metadata_fetched_status = 'success'
-            AND trim(coalesce(abstract, '')) <> ''
-            AND trim(coalesce(page_url, '')) <> ''
-            AND trim(coalesce(pdf_url, '')) = ''
-            AND trim(coalesce(mineru_parse_error, '')) = ''
-            AND NOT EXISTS (
-                SELECT 1 FROM paper_fulltext_locations AS loc
-                WHERE loc.doi = papers.doi
-                  AND (loc.source = 'crossref' OR
-                       (loc.openalex_oa_pdf = 1 AND loc.version IN
-                           ('publishedVersion', 'acceptedVersion')))
-            )
+    ({ACCEPTED_RECHECK_SQL}) OR (
+        publisher_page_fetched_status IN ('pending', 'failed')
+        AND article_filter IS NULL AND mineru_pdf_manual = 0
+        AND publisher = 'aps' AND mineru_parse_status = 'pending' AND ({E2_SCREEN_ELIGIBLE_SQL})
+        AND cr_metadata_fetched_status = 'success'
+        AND trim(coalesce(abstract, '')) <> ''
+        AND trim(coalesce(page_url, '')) <> ''
+        AND trim(coalesce(pdf_url, '')) = ''
+        AND trim(coalesce(mineru_parse_error, '')) = ''
+        AND NOT EXISTS (
+            SELECT 1 FROM paper_fulltext_locations AS loc
+            WHERE loc.doi = papers.doi
+              AND (loc.source = 'crossref' OR
+                   (loc.openalex_oa_pdf = 1 AND loc.version IN
+                       ('publishedVersion', 'acceptedVersion')))
         )
     )
 ) IS TRUE

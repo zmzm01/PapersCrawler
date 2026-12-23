@@ -66,7 +66,8 @@ class PaperMixin:
                 _record(self.conn, paper, "accepted", "Accepted Paper",
                         source="publisher", note="页面未通过样本校验，未保存 HTML")
             self.conn.execute(
-                """UPDATE papers SET article_filter='accepted', accepted_until=?
+                """UPDATE papers SET article_filter='accepted', accepted_until=?,
+                   aps_vor_checked_at=NULL, aps_vor_url=NULL
                    WHERE doi=?""", (time.time() + 7 * 86400, doi),
             )
 
@@ -239,6 +240,8 @@ class PaperMixin:
                  OR openalex_metadata_fetched_status = 'success')
                 AND abstract IS NOT NULL AND abstract != ''
             ))"""
+        if publisher == "aps":
+            query += " ORDER BY (aps_vor_url IS NOT NULL) DESC, id"
         cur = self.conn.execute(query, (publisher,))
         return cur.fetchall()
 

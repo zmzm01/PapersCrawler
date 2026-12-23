@@ -110,7 +110,9 @@
           status.append(' ', link);
         } else {
           card.dataset.version = result.version;
-          message('PDF 链接已保存。仍需补录摘要。');
+          message(result.needs_publication
+            ? '摘要已保存。仍需核实出版状态或补录正式 PDF 地址。'
+            : 'PDF 链接已保存。仍需补录摘要。');
         }
       } catch (error) {
         message(action === 'preview'
