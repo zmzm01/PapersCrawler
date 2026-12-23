@@ -44,7 +44,8 @@ src/
   config.py              路径常量、CFG 与配置入口
   configuration/         文件读取、默认值、提示词、模型校验和运行参数
   keyword_catalog.py     术语目录匹配与校验
-  common.py              共享模型和异常
+  common.py              共享模型、异常、LLM 重试和熔断
+  llm_protocol.py        LLM 端点、请求和响应映射
   db/                    SQLite 客户端、迁移与分业务的数据访问模块
   sources/               RSS、CrossRef、Publisher 抓取
     publisher.py         出版社抓取类与异常的统一导入入口
@@ -619,6 +620,14 @@ SQLite 数据库、报告输出和其他运行时文件由 `.gitignore` 排除�
 ## 全文总结与元数据事务
 
 Phase F 队列省略全文，按需回读数据库。总结和公式修复的在途任务总数上限为两个并发上限之和，关闭公式修复时只使用总结并发上限。每篇完成后独立提交，熔断后停止读取后续论文。Crossref 和 OpenAlex 各自将单篇元数据和候选链接放在同一事务中。
+
+## 核心模块边界
+
+| 调用入口 | 分工 |
+|---|---|
+| `pipeline.phase_e2.phase_e2_mineru` | 负责候选来源、下载配额、任务分组和 MinerU 解析。`pipeline.publisher_pdf` 管理浏览器、页面与 PDF 请求、错误诊断和冷却判断。`sources.fulltext` 提供 WebUI 和下载流程共用的出版社域名表 |
+| `processors.paper_report_generator.generate_report` | 负责排序、Jinja 模板和输出格式选择。`report_formatting` 处理转义、链接和标题层级，`report_payload` 根据结构化总结和子领域标签生成模板数据 |
+| `common.call_llm_api_with_retry` | 保留网络请求、重试和熔断。`llm_protocol` 只做协议映射，旧端点构造函数和协议常量仍可从 `common` 导入 |
 
 ## 测试和迁移
 
