@@ -421,6 +421,12 @@ Phase C 按路由与后端组合分配 60 秒，E2 补链接和下载分别分�
 
 访问决策依据 [HTTP Retry-After](https://datatracker.ietf.org/doc/html/rfc9110#section-10.2.3)、[Cloudflare 验证页标识](https://developers.cloudflare.com/cloudflare-challenges/challenge-types/challenge-pages/detect-response/)、[OpenAlex 开放版本字段](https://help.openalex.org/data/works/open-access/)和 [Crossref REST API 访问建议](https://www.crossref.org/documentation/retrieve-metadata/rest-api/access-and-authentication)。
 
+## 数据备份与恢复
+
+日跑 CLI 在重置前调用 `tools/backup_data.py`。源库以只读模式打开，用 SQLite 在线备份 API 获取含已提交 WAL 事务的一致快照。快照使用独立的回滚日志模式。以快照中的 `mineru_pdf_manual` 标记和共享 DOI 路径规则确定 PDF 清单。数据库与文件系统不共享事务，补传正在进行时，新增标记和文件可能在下一份备份才出现。
+
+ZIP 内的 `manifest.json` 保存格式版本、创建时间、论文数及每个文件的 SHA-256。校验时仅按固定库名和快照导出的 PDF 路径写入私有临时目录，核对成员集合、摘要、数据库完整性、外键和 PDF 首尾标记。校验码用于发现损坏，不能证明来源可信。成功后通过硬链接发布权限为 0600 的归档，恢复通过同一文件系统的目录重命名完成。只有带本工具对应文件名标记的日备份参与轮换，保留 7 日及更早 4 周的快照。
+
 ## WebUI 架构
 
 应用导入时由 `src/web/runtime.py` 记录带时区的启动时间、Git HEAD 和 `src/**/*.py` 的路径与内容摘要。Git 只在启动时调用，缺失时提交号为 null。每次请求 `/healthz` 或生成仪表盘状态时重新计算源码摘要，检测未提交的修改、新增、重命名和删除。提交号只供追溯，单独提交或更新文档不会触发重启提示。检查不写数据库，也不会自动重启服务。

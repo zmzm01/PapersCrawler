@@ -93,12 +93,17 @@ def test_run_pipeline_phases_empty_logs_warning():
     assert "空列表" in result.stderr
 
 
-def test_run_pipeline_daily_calls_run_daily():
+def test_run_pipeline_daily_calls_run_daily(tmp_path, monkeypatch):
     """--daily 应调用 run_daily."""
     with patch("tools.run_pipeline.run_daily") as mock_run_daily:
         with patch("tools.run_pipeline._run_auto_reset"):
             import tools.run_pipeline
-            tools.run_pipeline.main(["--daily", "--no-reset-publisher", "--no-reset-mineru"])
+            path = tmp_path / "papers.db"
+            path.touch()
+            monkeypatch.setattr(tools.run_pipeline, "DB_PATH", path)
+            with patch("tools.run_pipeline.create_backup") as backup:
+                tools.run_pipeline.main(["--daily", "--no-reset-publisher", "--no-reset-mineru"])
+                backup.assert_called_once_with(tmp_path, daily=True)
             mock_run_daily.assert_called_once()
 
 
@@ -116,7 +121,9 @@ def test_run_pipeline_dry_run_does_not_send_ntfy():
     """Dry-run must not publish a final ntfy notification."""
     with patch("tools.run_pipeline._send_final_notification") as mock_notify:
         import tools.run_pipeline
-        tools.run_pipeline.main(["--daily", "--dry-run"])
+        with patch("tools.run_pipeline.create_backup") as backup:
+            tools.run_pipeline.main(["--daily", "--dry-run"])
+            backup.assert_not_called()
         mock_notify.assert_not_called()
 
 

@@ -125,6 +125,30 @@ CrossRef 的空字段不会覆盖 RSS 已有值；OpenAlex 同样只填补仍为
 
 服务器建议使用 `Asia/Shanghai` 时区。包装脚本已经设置项目目录、PYTHONPATH 和 cron 所需的 PATH，默认调用仓库内 `.venv/bin/python`；可用 `PAPERSCRAWLER_PYTHON=/path/to/python` 覆盖。
 
+### 数据备份与恢复
+
+`tools/run_pipeline.py --daily` 和调用它的 `run_daily.sh` 在自动重置前备份现有的 `data/papers.db` 和标记为人工补传的 `mineru_output/<论文目录>/paper.pdf`。初次运行尚未建库时跳过。周跑、全量、指定阶段和 `--dry-run` 不会自动备份。
+
+- 默认目录为 `data/backups/`。可在 `.env` 或进程环境设置 `PAPERSCRAWLER_BACKUP_DIR`，推荐使用独立磁盘上的私有绝对路径。目标文件系统需支持同一目录内的硬链接。归档未加密，可能包含审核备注、订阅者信息、HTML 样本和受访问限制的论文，请勿公开。默认同盘备份无法应对整盘故障。
+- 自动文件为 `daily-YYYY-MM-DD.zip`。日期取服务器本地时间。同一天再次日跑会校验并复用当天首份备份。每次成功发布新日备份后，保留最近 7 个备份日以及更早的 4 个有备份的 ISO 周各自最后一份。手动备份 `manual-*.zip` 不自动清理。
+- 数据库包含人工判定、历史审核、留存样本和流水线记录。仅打包 `mineru_pdf_manual=1` 的 PDF。自动下载的 PDF、MinerU 的 Markdown 和图片、报告文件、配置、密钥、浏览器会话和日志需另行保存。跨机恢复时，仅有数据库和人工 PDF 无法还原完整全文阅读环境。
+
+从项目根目录运行以下命令。手动创建会输出归档的绝对路径。`--backup-dir` 仅覆盖这一次创建的存放位置。
+
+```bash
+archive="$(.venv/bin/python tools/backup_data.py create)"
+.venv/bin/python tools/backup_data.py verify "$archive"
+.venv/bin/python tools/backup_data.py restore "$archive" ./data/restored-check
+# 也可以为单次手动备份指定其他位置
+.venv/bin/python tools/backup_data.py create --backup-dir /path/to/private/backups
+```
+
+`verify` 在系统临时目录完整解包校验，`restore` 在目标父目录执行相同校验。目标父目录应存在，目标目录本身必须不存在。只恢复可信归档。成功后目录中有 `papers.db` 和归档内的人工 PDF，不会切换线上服务。演练时核对记录数、近期审核和 PDF 文件，再决定是否切换。
+
+正式恢复前暂停 cron、WebUI 和其他数据库写入者，另存现有数据目录。将旧数据库及同名 `-wal`、`-shm` 文件作为一组隔离，避免旧 WAL 与恢复的数据库混用。将已校验的数据库放回 `data/papers.db`，按 DOI 目录核对并合并恢复出的 PDF，保留原有的其他 MinerU 产物。重新启动服务后确认仪表盘和审核记录，再恢复定时任务。
+
+备份时需同时容纳 SQLite 快照、ZIP 和校验用的解包副本。若缺少人工 PDF、校验失败或存储空间不足，检查日志中的 `Daily backup failed`。未通过校验的归档不会发布或触发轮换。日跑会继续执行，CLI 最终返回非零值。运行历史展示流水线自身结果，排查备份请查看 CLI 日志。若当天归档损坏，先将它移到单独目录留查，修复后可用 `create` 立即生成新的手动备份。
+
 ### 长期运行历史
 
 新运行的阶段诊断会记录发现失败的期刊、Crossref 与 OpenAlex 各自的错误分类、PDF 下载与 MinerU 解析的失败操作、延期原因、可选报告导出异常。运行历史保留分类与计数，原始报错请按时间查当天日志。诊断和最终失败可能指向同一问题，不要相加。旧运行保留原汇总，可用 `tools/run_history.py --json` 查看已有字段。

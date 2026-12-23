@@ -52,6 +52,7 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJECT_ROOT / "src"))
 sys.path.insert(0, str(PROJECT_ROOT))
 
+from tools.backup_data import create_backup  # noqa: E402
 from config import CFG, DATA_DIR, DB_PATH, _check_mineru_token  # noqa: E402
 from db.database import DatabaseClient  # noqa: E402
 from pipeline.runner import (  # noqa: E402
@@ -407,6 +408,15 @@ def main(argv=None) -> int:
         logger.info("Dry-run mode — no changes were made")
         return 0
 
+    backup_failed = False
+    if args.daily and DB_PATH.is_file():
+        try:
+            archive = create_backup(DB_PATH.parent, daily=True)
+            logger.info("Daily backup verified: %s", archive)
+        except Exception:
+            backup_failed = True
+            logger.exception("Daily backup failed, continuing scheduled tasks")
+
     result = None
     previous_force_bot_retry = getattr(
         CFG, "PUBLISHER_FORCE_BOT_RETRY", False,
@@ -449,9 +459,11 @@ def main(argv=None) -> int:
         # A notifier outage is contained by NtfyNotifier. This is the only
         # notification call in the automatic execution path.
         if result is not None:
+            if backup_failed and isinstance(result, PipelineRunResult):
+                result.errors.append("Daily backup failed")
             _send_final_notification(result)
 
-    if isinstance(result, PipelineRunResult) and result.status != "success":
+    if backup_failed or (isinstance(result, PipelineRunResult) and result.status != "success"):
         return 1
     return 0
 
