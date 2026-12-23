@@ -362,7 +362,7 @@ def test_phase_e2_reuses_imported_pdf_without_pdf_url(db, tmp_path, monkeypatch)
             return output_dir
 
     monkeypatch.setattr(phase_e2_module, "MINERU_OUTPUT_DIR", mineru_dir)
-    monkeypatch.setattr(phase_e2_module, "BROWSER_SESSION_DIR", sessions_dir)
+    monkeypatch.setattr("pipeline.publisher_pdf.BROWSER_SESSION_DIR", sessions_dir)
     monkeypatch.setattr(phase_e2_module, "BasePublisherScraper", FakeDownloader)
     monkeypatch.setattr(phase_e2_module, "MinerUParser", FakeParser)
     monkeypatch.setitem(phase_e2_module.SCRAPER_MAP, "aps", (None, None, None))
@@ -496,7 +496,7 @@ def test_phase_e2_parses_nature_page_before_downloading_pdf(monkeypatch, tmp_pat
             )
             return output_dir
 
-    monkeypatch.setattr(phase_e2_module, "BROWSER_SESSION_DIR", tmp_path / "sessions")
+    monkeypatch.setattr("pipeline.publisher_pdf.BROWSER_SESSION_DIR", tmp_path / "sessions")
     monkeypatch.setattr(phase_e2_module, "MINERU_OUTPUT_DIR", tmp_path / "mineru")
     monkeypatch.setattr(phase_e2_module, "MinerUParser", FakeParser)
     monkeypatch.setitem(
@@ -573,7 +573,7 @@ def test_phase_e2_uses_known_iop_pdf_without_landing_page_resolution(
             return output_dir
 
     monkeypatch.setattr(phase_e2_module, "MINERU_OUTPUT_DIR", tmp_path / "mineru")
-    monkeypatch.setattr(phase_e2_module, "BROWSER_SESSION_DIR", tmp_path / "sessions")
+    monkeypatch.setattr("pipeline.publisher_pdf.BROWSER_SESSION_DIR", tmp_path / "sessions")
     monkeypatch.setattr(phase_e2_module, "MinerUParser", FakeParser)
     monkeypatch.setitem(phase_e2_module.SCRAPER_MAP, "iop", (FakeDownloader, None, None))
     for key, value in {
@@ -653,7 +653,7 @@ def test_phase_e2_saves_html_snapshot_on_download_failure(monkeypatch, tmp_path)
         def parse_pdf(self, *_args, **_kwargs):
             raise AssertionError("failed download must not reach MinerU")
 
-    monkeypatch.setattr(phase_e2_module, "BROWSER_SESSION_DIR", tmp_path / "sessions")
+    monkeypatch.setattr("pipeline.publisher_pdf.BROWSER_SESSION_DIR", tmp_path / "sessions")
     monkeypatch.setattr(phase_e2_module, "MINERU_OUTPUT_DIR", tmp_path / "mineru")
     monkeypatch.setattr(phase_e2_module, "MinerUParser", FakeParser)
     monkeypatch.setitem(
@@ -742,7 +742,7 @@ def test_e2_network_spacing_and_terminal_outcomes(
         clock[0] += delay
 
     monkeypatch.setattr(phase_e2_module, "MINERU_OUTPUT_DIR", mineru_dir)
-    monkeypatch.setattr(phase_e2_module, "BROWSER_SESSION_DIR", tmp_path / "sessions")
+    monkeypatch.setattr("pipeline.publisher_pdf.BROWSER_SESSION_DIR", tmp_path / "sessions")
     monkeypatch.setattr(phase_e2_module, "BasePublisherScraper", Downloader)
     monkeypatch.setattr(phase_e2_module, "MinerUParser", Parser)
     monkeypatch.setitem(phase_e2_module.SCRAPER_MAP, "aps", (None, None, None))
@@ -786,7 +786,8 @@ def test_e2_network_spacing_and_terminal_outcomes(
         assert db.conn.execute("SELECT COUNT(*) FROM papers WHERE article_filter='accepted'").fetchone()[0] == 2
         assert "1 success, 0 failed, 2 skipped, 0 deferred" in caplog.text
         assert not [record for record in caplog.records
-                    if record.name == "pipeline.phase_e2" and record.levelno >= logging.WARNING]
+                    if record.name in {"pipeline.phase_e2", "pipeline.publisher_pdf"}
+                    and record.levelno >= logging.WARNING]
         events = db.conn.execute(
             "SELECT status, details_json FROM fulltext_download_events",
         ).fetchall()

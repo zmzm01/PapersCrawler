@@ -714,7 +714,7 @@ def test_phase_e2_lazy_fallback_launch_failure_is_isolated(monkeypatch,
 
     monkeypatch.setattr(phase_e2, "MINERU_OUTPUT_DIR", tmp_path / "output")
     monkeypatch.setattr(
-        phase_e2, "BROWSER_SESSION_DIR", tmp_path / "sessions",
+        "pipeline.publisher_pdf.BROWSER_SESSION_DIR", tmp_path / "sessions",
     )
     monkeypatch.setattr(phase_e2, "MinerUParser", lambda _token: object())
     monkeypatch.setattr(phase_e2, "resolve_candidates", lambda *_args: [])
@@ -761,7 +761,7 @@ def test_phase_e2_browser_switch_closes_current_context(monkeypatch, tmp_path):
         def close(self):
             events.append(f"close:{self.backend}")
 
-    monkeypatch.setattr(phase_e2, "BROWSER_SESSION_DIR", tmp_path)
+    monkeypatch.setattr("pipeline.publisher_pdf.BROWSER_SESSION_DIR", tmp_path)
     browser = phase_e2._DownloadBrowser("aps", Downloader)
     primary = AccessRoute("camoufox", None, "direct")
     fallback = AccessRoute("cloakbrowser", None, "direct", "task_backend")
@@ -904,7 +904,7 @@ def test_phase_e2_download_parse_success_and_failures(monkeypatch, tmp_path):
             return output_dir
 
     monkeypatch.setattr(phase_e2, "MINERU_OUTPUT_DIR", output_root)
-    monkeypatch.setattr(phase_e2, "BROWSER_SESSION_DIR", session_root)
+    monkeypatch.setattr("pipeline.publisher_pdf.BROWSER_SESSION_DIR", session_root)
     monkeypatch.setattr(phase_e2, "BasePublisherScraper", FakeDownloader)
     monkeypatch.setattr(phase_e2, "MinerUParser", FakeParser)
     monkeypatch.setattr(
@@ -972,7 +972,7 @@ def test_phase_e2_uses_source_specific_route(monkeypatch, tmp_path):
             return output_dir
 
     monkeypatch.setattr(phase_e2, "MINERU_OUTPUT_DIR", tmp_path / "mineru")
-    monkeypatch.setattr(phase_e2, "BROWSER_SESSION_DIR", tmp_path / "sessions")
+    monkeypatch.setattr("pipeline.publisher_pdf.BROWSER_SESSION_DIR", tmp_path / "sessions")
     monkeypatch.setattr(phase_e2, "MinerUParser", FakeParser)
     monkeypatch.setitem(
         phase_e2.SCRAPER_MAP,

@@ -21,7 +21,7 @@ from common import clean_extracted_text
 from db.database import DatabaseClient
 from db.sql import ACCEPTED_RECHECK_SQL, PUBLICATION_CHECK_SQL
 from pipeline.base import SCRAPER_MAP
-from pipeline.phase_e2 import PUBLISHER_DOMAINS
+from sources.fulltext import PUBLISHER_DOMAINS
 
 _LIMIT = 20
 _LOCK = threading.Lock()

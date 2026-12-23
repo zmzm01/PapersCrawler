@@ -6,6 +6,16 @@ hosted content, and leaves transport/authentication to the publisher layer.
 
 from urllib.parse import parse_qs, unquote, urlsplit
 
+PUBLISHER_DOMAINS = {
+    "aip": ("aip.org", "scitation.org"),
+    "aps": ("aps.org",),
+    "cambridge": ("cambridge.org",),
+    "iop": ("iop.org",),
+    "nature": ("nature.com",),
+    "optica": ("optica.org", "osa.org"),
+    "science": ("science.org", "sciencemag.org"),
+}
+
 
 def is_probable_pdf_url(url):
     """Return whether a URL has the shape of a direct PDF endpoint.
