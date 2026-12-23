@@ -64,6 +64,13 @@ function renderDashboard(data) {
   const container = document.getElementById('phase-charts');
   container.innerHTML = '';
 
+  const runtime = data.runtime || {};
+  document.getElementById('runtime-commit').textContent = runtime.commit?.slice(0, 10) || '—';
+  document.getElementById('runtime-started').textContent = runtime.started_at || '—';
+  const warning = document.getElementById('runtime-warning');
+  warning.hidden = runtime.state === 'current';
+  warning.dataset.i18n = runtime.state === 'stale' ? 'dashboard.stale' : 'dashboard.unknown';
+
   // Update stats cards
   document.querySelector('#dashboard-stats .stat-card:first-child .stat-value').textContent = data.total;
   document.getElementById('pending-report-count').textContent = data.pending_report;

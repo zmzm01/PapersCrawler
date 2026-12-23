@@ -8,7 +8,7 @@ from playwright.sync_api import sync_playwright
 from starlette.testclient import TestClient
 
 from db.database import FetchStatus
-from web import shared
+from web import runtime, shared
 from web.app import app
 from web.routes import e2, reports, reviews
 
@@ -120,6 +120,14 @@ def test_web_ui(tmp_path, monkeypatch):
         assert "/pipeline/status" not in calls
         page.evaluate("Promise.all([refreshDashboard(), refreshDashboard()])")
         assert calls.count("/pipeline/status") == 1
+        warning = page.locator("#runtime-warning")
+        assert warning.is_hidden()
+        with monkeypatch.context() as changes:
+            changes.setattr(runtime, "_STARTUP_SOURCE", "old")
+            page.evaluate("refreshDashboard()")
+            assert warning.is_visible() and "重启" in warning.inner_text()
+        page.evaluate("refreshDashboard()")
+        assert warning.is_hidden()
         page.set_viewport_size({"width": 360, "height": 800})
         _check_layout(page)
         page.locator("#nav-toggle").click()

@@ -423,6 +423,8 @@ Phase C 按路由与后端组合分配 60 秒，E2 补链接和下载分别分�
 
 ## WebUI 架构
 
+应用导入时由 `src/web/runtime.py` 记录带时区的启动时间、Git HEAD 和 `src/**/*.py` 的路径与内容摘要。Git 只在启动时调用，缺失时提交号为 null。每次请求 `/healthz` 或生成仪表盘状态时重新计算源码摘要，检测未提交的修改、新增、重命名和删除。提交号只供追溯，单独提交或更新文档不会触发重启提示。检查不写数据库，也不会自动重启服务。
+
 `src/web/app.py` 负责应用启动、安全响应头、静态文件和六个 FastAPI 路由组的注册。原有处理函数和 `RelevanceReviewPayload` 仍可从入口模块导入。模板、外部链接和本地文件路径检查集中在 `shared.py`。需要直接访问数据库的处理函数使用 `with open_database()`，每次单独打开连接，退出或异常时关闭。同一进程内同一路径的初始化受锁保护，只在首次成功时标记完成。
 
 | `src/web/routes/` 模块 | 职责 |
@@ -438,7 +440,7 @@ WebUI 使用 FastAPI + Jinja2，当前页面如下：
 
 | 页面 | 路由 | 权限/作用 |
 |---|---|---|
-| Dashboard | `/dashboard` | 只读状态、阶段统计、7 日趋势 |
+| Dashboard | `/dashboard` | 服务版本、只读状态、阶段统计、7 日趋势 |
 | Papers | `/papers` | 只读论文列表、类别筛选、已总结筛选和分页 |
 | Report | `/report` | 只读报告查看和下载 |
 | Relevance Review | `/relevance-review` | 全文终审、随机待审跳转和摘要抽查 cohort |

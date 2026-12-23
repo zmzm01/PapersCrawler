@@ -11,7 +11,7 @@ from config import load_publishers
 from db.database import EFFECTIVE_RELEVANCE_CATEGORY_SQL, LATEST_RELEVANCE_REVIEW_CTE
 from pipeline.run_history import list_runs
 
-from .. import shared
+from .. import runtime, shared
 from ..shared import open_database, templates
 from ..source_quality import _report as _quality_report
 
@@ -48,6 +48,7 @@ def _classify_error(error_text: str) -> str:
 
 def _pipeline_status():
     """Build pipeline status dict for Dashboard API."""
+    version = runtime.runtime_status()
     with open_database() as db:
         total = db.conn.execute("SELECT COUNT(*) FROM papers").fetchone()[0]
         stats = db.get_phase_stats()
@@ -79,6 +80,7 @@ def _pipeline_status():
             """
         ).fetchone()[0]
         return {
+            "runtime": version,
             "total": total,
             "phases": phases,
             "pending_report": pending_report,

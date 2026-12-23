@@ -222,6 +222,25 @@ WebUI 服务本身无需虚拟显示器。单篇重试会启动独立抓取进�
 
 ### systemd 管理 WebUI
 
+更新代码后，在仪表盘核对服务启动时间和提交号，并通过 `/healthz` 检查是否需要重启。
+
+仪表盘每次刷新状态时同步检查 `src/` 下的 Python 文件。提交号为启动时的 HEAD，实际运行的源码还可能包含未提交的本地修改，无法取得 Git 信息时显示「—」。如果出现源码更新提示，请先确认没有正在进行的补传或审核保存，再重启并验证。以下端口按部署修改。
+
+```bash
+systemctl --user restart paperscrawler-web.service
+curl --retry 5 --retry-connrefused --fail-with-body http://127.0.0.1:8080/healthz
+```
+
+返回 JSON 包含 `commit`、`started_at`、`state`，与 `/pipeline/status` 中的 `runtime` 一致。
+
+| HTTP | state | 含义与处理 |
+|---|---|---|
+| 200 | current | 当前 Python 源码与启动时一致。核对启动时间确认重启已生效 |
+| 503 | stale | 源码发生变化。完成更新后重启服务 |
+| 503 | unknown | 无法读取启动时或当前源码。检查服务用户的目录和文件权限，修复后重新验证 |
+
+若返回 404，请确认端口、服务工作目录以及是否仍在运行引入此接口之前的版本。检查范围不包括配置、模板、静态资源、数据库或外部服务。
+
 项目提供了用户级 service 模板：
 [`deploy/systemd/paperscrawler-web.service`](../deploy/systemd/paperscrawler-web.service)。
 它默认使用 `/path/to/paperscrawler-venv/bin/python`，安装前请按实际环境修改

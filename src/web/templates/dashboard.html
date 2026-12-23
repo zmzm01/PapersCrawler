@@ -10,6 +10,18 @@
   <span class="live-indicator"><span aria-hidden="true"></span><span data-i18n="dashboard.live">每 10 秒更新</span></span>
 </header>
 
+{% set runtime = initial_status.runtime | default({}) %}
+<p class="section-hint">
+  <span data-i18n="dashboard.revision">启动时提交</span>
+  <code id="runtime-commit">{{ (runtime.commit or '—')[:10] }}</code> ·
+  <span data-i18n="dashboard.started">启动时间</span>
+  <time id="runtime-started">{{ runtime.started_at | default('—') }}</time>
+</p>
+<div id="runtime-warning" class="alert alert-warning" role="status"
+     {% if runtime.state == 'current' %}hidden{% endif %}>
+  {% if runtime.state == 'stale' %}Python 源码已更新，请重启 WebUI 服务。{% else %}无法核实运行版本，请检查 WebUI 服务。{% endif %}
+</div>
+
 <div class="stats-grid" id="dashboard-stats">
   <div class="stat-card">
     <div class="stat-value">{{ initial_status.total }}</div>
@@ -84,6 +96,7 @@
 <script src="{{ url_for('static', path='/js/run-history.js') }}" defer></script>
 
 <script type="application/json" id="dashboard-data">{{ {
+  "runtime": runtime,
   "total": initial_status.total,
   "pending_report": initial_status.pending_report,
   "phases": initial_status.phases.items() | list

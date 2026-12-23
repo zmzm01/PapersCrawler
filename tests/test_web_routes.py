@@ -45,6 +45,10 @@ def test_registered_web_workflows(tmp_path, monkeypatch):
             status = (await client.get("/pipeline/status")).json()
             assert status["total"] == 1
             assert status["pending_report"] == 0
+            health = await client.get("/healthz")
+            assert health.status_code == 200
+            assert health.headers["cache-control"] == "no-store"
+            assert health.json() == status["runtime"]
             random_page = await client.get("/relevance-review/random")
             assert random_page.status_code == 303
             assert random_page.headers["location"].startswith("/relevance-review")

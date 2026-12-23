@@ -26,6 +26,7 @@ _src_path = Path(__file__).resolve().parent.parent
 if str(_src_path) not in sys.path:
     sys.path.insert(0, str(_src_path))
 
+from . import runtime  # Capture the source snapshot before loading application modules.
 from config import DATA_DIR, _check_mineru_token
 from logging_config import configure_logging, resolve_log_dir
 
@@ -40,6 +41,16 @@ from .routes import dashboard, e2, papers, phase_c, reports, reviews
 from .shared import HERE
 
 app = FastAPI(title="PapersCrawler")
+
+
+@app.get("/healthz")
+def health_check():
+    """Check whether the service is running the current Python sources."""
+    status = runtime.runtime_status()
+    return JSONResponse(
+        status, status_code=200 if status["state"] == "current" else 503,
+        headers={"Cache-Control": "no-store"},
+    )
 
 
 @app.middleware("http")
