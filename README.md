@@ -103,11 +103,11 @@ WebUI 可用 [systemd 用户服务](deploy/systemd/paperscrawler-web.service) �
 
 ## 测试
 
-开发时可参照[代码检查](docs/usage.md#代码检查)核对 Python 代码和环境依赖。
+提交前可在临时目录使用仓库示例配置完成[离线质量检查](docs/usage.md#代码检查)。GitHub Actions 使用同一入口，并额外运行 Chromium 回归。
 
 ```bash
-.venv/bin/python -m pytest tests/ -v                  # T1/T2 离线测试
-.venv/bin/python -m pytest tests/ --cov=src --cov-branch --cov-report=term-missing  # 覆盖率
+.venv/bin/python tools/check_quality.py              # Ruff、核心测试和覆盖率
+.venv/bin/python tools/check_quality.py --browser    # 另需安装 Chromium
 bash tests/real/run_all.sh                            # T3 真实 API 集成测试（需 .env）
 ```
 

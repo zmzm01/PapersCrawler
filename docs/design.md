@@ -631,7 +631,7 @@ Phase F 队列省略全文，按需回读数据库。总结和公式修复的在
 
 ## 测试和迁移
 
-- 在 [代码检查](usage.md#代码检查) 中列出本项目使用的 Ruff 规则和依赖检查命令。
+- `.github/workflows/quality.yml` 对推送、拉取请求和手动调度执行 `tools/check_quality.py --browser`。本地与 CI 都使用临时工作目录，只选择代码、测试、模板和测试需要的配置示例。安装依赖之后不需要外部服务凭证。邮件扩展独立测试。详见[代码检查](usage.md#代码检查)。
 
 - T1/T2：`pytest tests/ -v`，完全离线。
 - 覆盖率：`pytest tests/ --cov=src --cov-branch --cov-report=term-missing`；`.coveragerc`

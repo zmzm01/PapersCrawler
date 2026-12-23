@@ -1317,6 +1317,19 @@ JSON sidecar 会直接省略这些字段和空容器。类似“部分参数未�
 
 ### 代码检查
 
+在 Git 工作区根目录使用 Python 3.12 和 `requirements.txt` 中的依赖。质量检查还需 Git 和 Ruff（CI 使用 0.16.0）。下列命令不修改本机配置，也不向外部服务提交任务。
+
+```bash
+.venv/bin/python tools/check_quality.py
+.venv/bin/python tools/check_quality.py --browser
+```
+
+默认执行下方选定的 Ruff 规则和核心测试，同时检查行与分支综合覆盖率是否达到 80%。`--browser` 在通过后继续运行离线 Chromium 回归，使用下节的 Playwright 浏览器设置。任一步失败会返回非零状态。邮件扩展可单独执行 `.venv/bin/python -m pytest -q extensions/email/tests`。
+
+工具用 `git ls-files` 选择工作区当前文件，包含未提交且未忽略的新模块。在临时目录中将仓库的关键词和提示词示例复制到对应 YAML 路径，不复制项目的 `.env`、实际配置或 `data/`。测试子进程继承终端环境。覆盖率统计写入临时目录，结果输出到终端。直接运行 pytest 则使用当前工作区的配置，缺少关键词或提示词时请优先使用上述入口。
+
+GitHub Actions 在 push、pull request 和手动调度时运行包含 Chromium 的检查。安装依赖和浏览器需要网络。工作流不传入生产密钥，不触发真实 API 集成测试。Pandoc、XeLaTeX 或 Node 渲染依赖未安装时，相应可选测试会跳过。
+
 在项目根目录运行以下命令。Ruff 和 uv 为开发工具，Ruff 可通过 `uv tool install ruff` 安装。这里的规则覆盖语法、未使用导入、循环闭包、异常链和类型标注，完整规则可另行运行 `ruff check src tools tests`。
 
 ```bash
@@ -1326,7 +1339,7 @@ uv pip check --python .venv/bin/python
 
 ### 测试
 
-WebUI 浏览器检查需单独运行。使用 Playwright 默认的 Chromium，或设置 `WEBUI_CHROMIUM` 指向已有的 Chromium 可执行文件。若尚未安装，可先运行 `.venv/bin/playwright install chromium`（需联网）。
+WebUI 浏览器检查也可以单独运行。使用 Playwright 默认的 Chromium，或设置 `WEBUI_CHROMIUM` 指向已有的 Chromium 可执行文件。若尚未安装，可先运行 `.venv/bin/playwright install chromium`（需联网）。
 
 ```bash
 .venv/bin/python -m pytest -q tests/real/check_web_ui.py
@@ -1363,7 +1376,7 @@ LLM 返回 HTTP 400 时，先看日志中的响应正文；如果提示 `invalid
 .venv/bin/python -m camoufox fetch
 ```
 
-期望输出版本为 `0.5.6 0.5.10 1.62.0`。随后使用 `run_daily.sh` 或上面的
+按当前 `requirements.txt` 安装时，期望输出版本为 `0.5.8 0.6.1 1.62.0`。随后使用 `run_daily.sh` 或上面的
 `xvfb-run ... --phases C`，不要直接使用未配置显示器的 `.venv/bin/python tools/run_pipeline.py`。
 若只有某个来源 profile 失败，按上文备份并重建该来源目录；若 profile 重建后仍能启动但页面
 返回 Cloudflare challenge，则不是 Python 环境故障。
