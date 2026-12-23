@@ -175,17 +175,43 @@ def test_open_pdf_checks_pdf_signature(monkeypatch, payload):
     session.get.assert_called_once()
 
 
-def test_daily_wait_ignores_distant_cooldowns_and_manual_papers(tmp_path, monkeypatch):
-    """Sleep only to the latest eligible release within the daily window."""
-    from tools import run_pipeline
+def test_daily_wait_uses_remaining_window_after_ready_work(tmp_path, monkeypatch):
+    """Prior work shortens the wait. Manual and distant cases never extend it."""
+    from db import metadata
+    from pipeline import cooldowns
 
-    clock = Mock()
-    clock.time.return_value = 1000
-    monkeypatch.setattr(run_pipeline, "time", clock)
+    now = 1000
+    events = []
+
+    def sleep(delay):
+        nonlocal now
+        events.append(delay)
+        now += delay
+
+    clock = SimpleNamespace(time=lambda: now, monotonic=lambda: now, sleep=sleep)
+    monkeypatch.setattr(metadata, "time", clock)
+    monkeypatch.setattr(cooldowns, "time", clock)
+    monkeypatch.setattr(phase_e2, "MINERU_OUTPUT_DIR", tmp_path)
+    monkeypatch.setattr(phase_e2, "MinerUParser", Mock())
+    monkeypatch.setattr(phase_e2.CFG, "MINERU_TOKEN", "test")
+    monkeypatch.setattr(phase_e2.CFG, "SKIP_PHASE_E2", False)
+    monkeypatch.setattr(phase_e2.CFG, "OPENALEX_ENABLED", False)
+
+    def fetch(db, browser, publisher, paper, *args):
+        nonlocal now
+        events.append(publisher)
+        if publisher == "iop":
+            now += 90
+        if db.publisher_rate_limited(publisher):
+            return None, {"deferred": True}
+        return None, {"failure_kind": "daily_limit"}
+
+    monkeypatch.setattr(phase_e2, "_fetch_pdf", fetch)
     with DatabaseClient(tmp_path / "papers.db") as database:
         database.init_db_papers()
         for publisher, seconds, manual in (
             ("aps", 120, 0), ("aip", 300, 0), ("science", 900, 1), ("optica", 901, 0),
+            ("iop", 0, 0),
         ):
             database.conn.execute(
                 """INSERT INTO papers (doi, publisher, relevance_screen_status,
@@ -194,11 +220,69 @@ def test_daily_wait_ignores_distant_cooldowns_and_manual_papers(tmp_path, monkey
                 ("10/" + publisher, publisher, manual),
             )
             database.defer_publisher_until(publisher, 1000 + seconds)
-        run_pipeline._wait_for_downloads(database, 900, True)
-        clock.sleep.assert_called_once_with(300)
-        clock.sleep.reset_mock()
-        run_pipeline._wait_for_downloads(database, 60, True)
-        clock.sleep.assert_not_called()
+        window = cooldowns.DailyCooldownWindow(1300)
+        record = Mock(wraps=phase_e2._record_deferral)
+        monkeypatch.setattr(phase_e2, "_record_deferral", record)
+        phase_e2.phase_e2_mineru(database, window)
+        assert events == ["iop", "aps", "aip", "science", "optica", 30, "aps", 180, "aip"]
+        assert window.waited == 210
+        assert record.call_count == 5
+        assert [call.args[2] for call in record.call_args_list[-2:]] == ["daily_limit"] * 2
+
+
+def test_renewed_cooldown_and_changed_eligibility(monkeypatch):
+    """A renewed pause never extends the deadline or requeues completed work."""
+    from pipeline import cooldowns
+
+    class Queue:
+        def publisher_cooldowns(self):
+            return {"aps": 2500}
+
+        def get_relevance_screen_candidates(self, **kwargs):
+            return []
+
+    clock = Mock()
+    clock.time.return_value = 1100
+    monkeypatch.setattr(cooldowns, "time", clock)
+    window = cooldowns.DailyCooldownWindow(1300)
+    for reason in ("daily_limit", "publisher_limit", "rate_limited"):
+        assert not window.postpone("aps", {"doi": "test"}, reason, 1200)
+    for flag in ("mineru_pdf_manual", "_quota_reserved"):
+        assert not window.postpone("aps", {"doi": "test", flag: True}, "publisher_cooldown", 1200)
+    assert window.postpone("aps", {"doi": "test"}, "publisher_cooldown", 1200)
+    queue = Queue()
+    queue.get_relevance_screen_candidates = Mock(return_value=[{"publisher": "aps", "doi": "test"}])
+    assert len(list(window.retries(queue, bool))) == 1
+    assert window.postpone("aps", {"doi": "test"}, "publisher_cooldown", 1200)
+    queue.get_relevance_screen_candidates.return_value = []
+    assert not list(window.retries(queue, bool))
+    clock.sleep.assert_not_called()
+
+
+def test_phase_c_only_charges_visited_papers(tmp_path, monkeypatch):
+    """A paused publisher or interrupted group leaves capacity for other sources."""
+    from pipeline import phase_c
+
+    monkeypatch.setattr(phase_c.CFG, "MAX_PAPERS_PER_PHASE", 2)
+    monkeypatch.setattr(phase_c.CFG, "SKIP_PHASE_C", False)
+    monkeypatch.setattr(phase_c.CFG, "PREFETCH_NON_RESEARCH", False)
+    monkeypatch.setattr(phase_c, "time", Mock())
+    scrape = Mock(return_value=1)
+    monkeypatch.setattr(phase_c, "_scrape_publisher", scrape)
+    with DatabaseClient(tmp_path / "papers.db") as database:
+        database.init_db_papers()
+        publishers = ["aip", "aps", "iop"]
+        for publisher in publishers:
+            for i in range(2):
+                database.insert_rss_basicinfo(
+                    f"10/{publisher}{i}", "title", "url", "journal", publisher, "2026",
+                )
+        database.defer_publisher_until("aip", 9999999999)
+        phase_c.phase_c_publisher(database, [{"publisher": name} for name in publishers])
+    assert [(call.args[1], len(call.args[2])) for call in scrape.call_args_list] == [
+        ("aps", 2), ("iop", 1),
+    ]
+    phase_c.time.sleep.assert_called_once_with(15)
 
 
 def test_cooldown_refreshes_known_oa_for_independent_repository(monkeypatch):

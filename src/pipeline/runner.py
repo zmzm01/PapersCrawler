@@ -118,6 +118,7 @@ def _phase_skip_override(phase_key, force):
 
 
 from db.database import DatabaseClient
+from pipeline.cooldowns import DailyCooldownWindow
 from pipeline.run_history import RunHistoryCapture, save_run
 
 from pipeline.phase_a import phase_a_rss, phase_a_crossref
@@ -148,6 +149,7 @@ def run_phases(phase_list=None, force=False, mode="custom"):
                                finished_at=started_at)
     db = None
     capture = None
+    window = None
     interrupted = False
     try:
         publishers = load_publishers()
@@ -173,13 +175,18 @@ def run_phases(phase_list=None, force=False, mode="custom"):
         effective_skip = {
             key: getattr(CFG, _PHASE_KEY_MAP[key]) for key in _PHASE_KEY_MAP
         }
+        if (mode == "daily" and CFG.DAILY_COOLDOWN_WAIT_SECONDS
+                and not CFG.PUBLISHER_FORCE_BOT_RETRY and not effective_skip["E2"]
+                and CFG.MINERU_TOKEN):
+            window = DailyCooldownWindow(started_at.timestamp() + CFG.DAILY_COOLDOWN_WAIT_SECONDS)
         phase_map = {
             "A-RSS": (phase_a_rss, [db, publishers, force], force or not effective_skip["A-RSS"]),
             "A-CR": (phase_a_crossref, [db, publishers, force], force or not effective_skip["A-CR"]),
             "B": (phase_b_crossref, [db], force or not effective_skip["B"]),
             "C": (phase_c_publisher, [db, publishers], force or not effective_skip["C"]),
             "E": (phase_e_llm_relevance, [db], force or not effective_skip["E"]),
-            "E2": (phase_e2_mineru, [db], force or not effective_skip["E2"]),
+            "E2": (phase_e2_mineru, [db, window] if window else [db],
+                   force or not effective_skip["E2"]),
             "E3": (phase_e3_fulltext_relevance, [db], force or not effective_skip["E3"]),
             "F": (phase_f_llm_summary, [db], force or not effective_skip["F"]),
             "G": (phase_g_report, [db, AUTO_REPORT_DIR, USER_REPORT_DIR], force or not effective_skip["G"]),
@@ -274,6 +281,11 @@ def run_phases(phase_list=None, force=False, mode="custom"):
         raise
     finally:
         result.finished_at = datetime.now()
+        if window is not None:
+            result.history_metrics["cooldown_wait_seconds"] = window.waited
+            elapsed = (result.finished_at - started_at).total_seconds()
+            logger.info("Daily elapsed %.1fs, processing %.1fs, publisher wait %.1fs",
+                        elapsed, max(0, elapsed - window.waited), window.waited)
         if not interrupted and isinstance(getattr(db, "conn", None), sqlite3.Connection):
             try:
                 save_run(db.conn, result)

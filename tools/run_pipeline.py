@@ -46,7 +46,6 @@ import argparse
 import logging
 import os
 import sys
-import time
 from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -54,7 +53,7 @@ sys.path.insert(0, str(PROJECT_ROOT / "src"))
 sys.path.insert(0, str(PROJECT_ROOT))
 
 from config import CFG, DATA_DIR, DB_PATH, _check_mineru_token  # noqa: E402
-from db.database import DatabaseClient, E2_SCREEN_ELIGIBLE_SQL  # noqa: E402
+from db.database import DatabaseClient  # noqa: E402
 from pipeline.runner import (  # noqa: E402
     PipelineRunResult,
     persist_failed_run,
@@ -189,31 +188,12 @@ def _setup_logging(log_level: str) -> None:
     configure_logging(log_level, resolve_log_dir(DATA_DIR / "logs"))
 
 
-def _wait_for_downloads(database, window, reset_mineru):
-    """Wait once for imminent publisher releases before the daily reset."""
-    now = time.time()
-    release = database.conn.execute(
-        f"""SELECT MAX(limits.retry_at)
-            FROM publisher_rate_limits AS limits
-            JOIN papers ON papers.publisher = limits.publisher
-            WHERE limits.retry_at > ? AND limits.retry_at <= ?
-              AND (mineru_parse_status = 'pending'
-                   OR (? AND mineru_parse_status = 'failed'))
-              AND mineru_pdf_manual = 0 AND ({E2_SCREEN_ELIGIBLE_SQL})""",
-        (now, now + window, reset_mineru),
-    ).fetchone()[0]
-    if release:
-        delay = min(window, max(0, release - time.time()))
-        logger.info("Daily run waiting %.1fs for publisher cooldowns", delay)
-        time.sleep(delay)
-
-
 def _run_auto_reset(
         reset_publisher: bool,
         reset_mineru: bool,
         reset_relevance: bool,
         dry_run: bool,
-        force_publisher_retry: bool = False, daily: bool = False) -> None:
+        force_publisher_retry: bool = False) -> None:
     """自动重置失败的论文状态，使其重新进入待处理队列。
 
     Parameters
@@ -228,8 +208,6 @@ def _run_auto_reset(
         干跑模式不实际执行。
     force_publisher_retry : bool, optional
         是否绕过 Bot 阻断的冷却和隔离状态，强制重试。
-    daily : bool, optional
-        日跑可等待即将到期的出版社冷却。
     """
     if dry_run:
         logger.info(
@@ -240,9 +218,6 @@ def _run_auto_reset(
 
     reset_db = DatabaseClient(DB_PATH)
     reset_db.init_db_papers()
-    if (daily and CFG.DAILY_COOLDOWN_WAIT_SECONDS and CFG.MINERU_TOKEN
-            and not CFG.SKIP_PHASE_E2 and not force_publisher_retry):
-        _wait_for_downloads(reset_db, CFG.DAILY_COOLDOWN_WAIT_SECONDS, reset_mineru)
 
     if reset_publisher:
         count = reset_db.reset_retryable_publisher_pages(
@@ -442,7 +417,7 @@ def main(argv=None) -> int:
         _run_auto_reset(
             args.reset_publisher, args.reset_mineru, args.reset_relevance,
             dry_run=False,
-            force_publisher_retry=args.retry_bot_blocks, daily=args.daily,
+            force_publisher_retry=args.retry_bot_blocks,
         )
 
         # 实际运行

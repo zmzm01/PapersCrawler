@@ -199,7 +199,7 @@ def test_legacy_pool_setting_cannot_change_production_route(monkeypatch):
         "MAX_PAPERS_PER_PHASE": 0, "PHASE_C_POOL": {"enabled": True},
     }.items():
         monkeypatch.setattr(CFG, name, value)
-    scrape = Mock()
+    scrape = Mock(return_value=len(papers))
     monkeypatch.setattr(phase_c, "_scrape_publisher", scrape)
     monkeypatch.setattr(phase_c.time, "sleep", Mock())
     phase_c.phase_c_publisher(db, [{"publisher": "aps"}])

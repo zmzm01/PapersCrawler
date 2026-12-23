@@ -151,7 +151,7 @@ def test_run_pipeline_reset_relevance_flagged_off():
             tools.run_pipeline.main(["--phases", "A", "--no-reset-relevance"])
             mock_auto_reset.assert_called_once_with(
                 True, True, False, dry_run=False,
-                force_publisher_retry=False, daily=False,
+                force_publisher_retry=False,
             )
             mock_run_phases.assert_called_once_with(phase_list=["A"], force=False)
 
@@ -164,7 +164,7 @@ def test_run_pipeline_reset_relevance_enabled_flag():
             tools.run_pipeline.main(["--phases", "A"])
             mock_auto_reset.assert_called_once_with(
                 True, True, True, dry_run=False,
-                force_publisher_retry=False, daily=False,
+                force_publisher_retry=False,
             )
             mock_run_phases.assert_called_once_with(phase_list=["A"], force=False)
 

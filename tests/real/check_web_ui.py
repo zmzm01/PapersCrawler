@@ -1,13 +1,15 @@
 """Opt-in Chromium checks against the ASGI app with isolated local data."""
 
 import os
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from urllib.parse import urlsplit
 
 from playwright.sync_api import sync_playwright
 from starlette.testclient import TestClient
 
 from db.database import FetchStatus
+from pipeline.run_history import save_run
+from pipeline.runner import PhaseRunResult, PipelineRunResult
 from web import runtime, shared
 from web.app import app
 from web.routes import e2, reports, reviews
@@ -42,6 +44,12 @@ def _seed(tmp_path, monkeypatch):
                WHERE doi != '10.1234/review'"""
         )
         database.conn.commit()
+        finished = datetime.now().astimezone()
+        save_run(database.conn, PipelineRunResult(
+            "daily", finished - timedelta(seconds=90), finished,
+            phase_results=[PhaseRunResult("E2", "success", 90)],
+            history_metrics={"cooldown_wait_seconds": 35},
+        ))
 
 
 def _serve(client, route, calls):
@@ -117,6 +125,9 @@ def test_web_ui(tmp_path, monkeypatch):
             "bars => bars.map(bar => bar.style.width)"
         )
         assert widths == ["50%", "100%"]
+        page.locator("#run-history-results summary").click()
+        history = page.locator("#run-history-results").inner_text()
+        assert "处理 55.0 秒" in history and "冷却等待 35.0 秒" in history
         assert "/pipeline/status" not in calls
         page.evaluate("Promise.all([refreshDashboard(), refreshDashboard()])")
         assert calls.count("/pipeline/status") == 1

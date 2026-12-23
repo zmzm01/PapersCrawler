@@ -43,6 +43,10 @@
     element(detail, 'p', `新增 DOI　${countsText(metrics.discovery)}`);
     for (const phase of run.phases) {
       const parts = [`${phase.name} · ${labels[phase.status]} · ${phase.duration_seconds.toFixed(1)} 秒`];
+      if (phase.name === 'E2' && Number.isFinite(metrics.cooldown_wait_seconds)) {
+        const wait = metrics.cooldown_wait_seconds;
+        parts.push(`处理 ${Math.max(0, phase.duration_seconds - wait).toFixed(1)} 秒`, `冷却等待 ${wait.toFixed(1)} 秒`);
+      }
       if (phase.failure_kind) parts.push(phase.failure_kind);
       if (phase.reason && phase.reason !== 'other') parts.push(labels[phase.reason] || phase.reason);
       if (phase.status !== 'skipped') {

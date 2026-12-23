@@ -491,7 +491,11 @@ WebUI 的 /phase-c 按当前失败和保留失败信息的 pending 行构建队�
 
 浏览器后端和 PDF 请求传输方式分开记录。browser_backend_events.response_json 追加 transport、pdf_request_sent 与 article_preflight，不复制请求 URL。可通过 fulltext_download.browser_only_publishers 选择委托浏览器导航的出版社，默认空列表。验证、权限拒绝与限流仍终止后续尝试。
 
-C 和 E2 共用出版社冷却。日跑可在重置前按 E2 候选关联 publisher_rate_limits，等待一次窗口内最晚到期的出版社，随后照常检查实际冷却时间。E2 在已知 OA 候选不可用且出版社冷却时也补查独立来源，以 URL 去重。
+C 和 E2 共用出版社冷却。Phase C 按当前可用性和恢复时间排序，轮到时仍在冷却的来源保留待处理。阶段上限按已访问的论文计数，组间等待仅发生在有任务的两组之间。
+
+日跑按 runner 启动时间和 `daily_cooldown_wait_seconds` 计算一个固定截止时间。Phase E2 先处理可用来源、本地 PDF 和独立开放版本。只有 E2 开始时已知且能在窗口内恢复的出版社，才可将没有占用配额的冷却任务按 DOI 放入内存队列。收尾按最新恢复时间依次检查，等待前复核资格和配额，醒来后重新读取候选。每个来源最多补跑一轮，不重复查询 OpenAlex，延期只计最终结果。新触发的限流沿用持久化冷却。运行历史 `metrics_json.cooldown_wait_seconds` 单独保存实际等待秒数，阶段总耗时包含这段时间。
+
+E2 在已知 OA 候选不可用且出版社冷却时也补查独立来源，以 URL 去重。
 
 PDF 选择只在当前页面、当前论文有效。上传前校验文件对象与选择事件一致，刷新或成功后清空选择。文件签名不能证明 PDF 对应目标 DOI。
 

@@ -21,6 +21,7 @@ from pipeline.access import (
     fetch_article,
     launch_options,
     pause_publisher,
+    publisher_cooldowns,
     publisher_paused,
 )
 from pipeline.article_types import _classify, _title_reason
@@ -217,7 +218,8 @@ def phase_c_publisher(db, publishers):
     processed_count = 0
     phase_limit = CFG.MAX_PAPERS_PER_PHASE
 
-    for publisher_key in sorted(all_publisher_keys):
+    releases = publisher_cooldowns(db)
+    for publisher_key in sorted(all_publisher_keys, key=lambda key: (releases.get(key, 0), key)):
         # ── 禁用 publisher：标记已有论文为 skipped，不启动浏览器 ──
         if publisher_key not in enabled_publishers:
             disabled_papers = db.get_papers_by_status(
@@ -247,6 +249,10 @@ def phase_c_publisher(db, publishers):
             logger.info(
                 "Publisher %s is disabled, skipped %d papers", publisher_key, skipped,
             )
+            continue
+
+        if publisher_paused(db, publisher_key):
+            logger.info("Phase C %s still cooling, leaving papers pending", publisher_key)
             continue
 
         # ── 检查该 publisher 是否有论文待抓取 ──
@@ -307,12 +313,10 @@ def phase_c_publisher(db, publishers):
         if not papers:
             continue
 
-        processed_count += len(papers)
-        logger.info(f"Processing publisher: {publisher_key} ({len(papers)} papers)")
-
-        _scrape_publisher(db, publisher_key, papers)
-        logger.info("Publisher %s done, cooling 15s", publisher_key)
-        time.sleep(15)
+        if processed_count:
+            time.sleep(15)
+        logger.info("Processing publisher: %s (%d papers)", publisher_key, len(papers))
+        processed_count += _scrape_publisher(db, publisher_key, papers)
 
     logger.info("Phase C done")
 
@@ -326,16 +330,18 @@ def _close_scraper(scraper):
             logger.debug("Publisher scraper cleanup failed", exc_info=True)
 
 
-def _scrape_publisher(db, publisher, papers, *, manual=False):
-    """Use one independent deadline per route for each target DOI."""
+def _scrape_publisher(db, publisher, papers, *, manual=False) -> int:
+    """Return the number of papers visited before any early stop."""
     routes = access_routes("C", source_proxy(publisher))
     scraper = None
     active_route = None
     consecutive_failures = 0
+    processed = 0
     try:
         for paper in papers:
             if publisher_paused(db, publisher):
                 break
+            processed += 1
             doi = paper["doi"]
             url = paper["page_url"]
             timestamp = str(datetime.now())
@@ -349,7 +355,7 @@ def _scrape_publisher(db, publisher, papers, *, manual=False):
             if CFG.PREFETCH_NON_RESEARCH and not keep and reason:
                 if manual:
                     logger.info("Manual retry skipped non-research title [%s]", doi)
-                    return
+                    return processed
                 db.exclude_article(doi, reason)
                 continue
 
@@ -501,11 +507,12 @@ def _scrape_publisher(db, publisher, papers, *, manual=False):
                         publisher, consecutive_failures,
                     )
                     break
-            if manual or publisher_paused(db, publisher):
+            if manual or processed == len(papers) or publisher_paused(db, publisher):
                 break
             time.sleep(random.uniform(CFG.PUBLISHER_PAGE_DELAY_MIN, CFG.PUBLISHER_PAGE_DELAY_MAX))
     finally:
         _close_scraper(scraper)
+    return processed
 
 
 def _prewarm(scraper, deadline):

@@ -167,3 +167,35 @@ def test_optional_diagnostics_do_not_change_final_counts(tmp_path):
         assert history["phase_issues"]["C"] == {"publisher disabled · skipped": 1}
         assert not sum(history["failure_counts"].values())
         assert "secret" not in json.dumps(history)
+
+
+def test_only_daily_runs_share_a_cooldown_deadline(tmp_path, monkeypatch):
+    """Persist actual sleep separately and keep other invocation modes immediate."""
+    path = tmp_path / "papers.db"
+    monkeypatch.setattr(runner, "DB_PATH", path)
+    for directory in ("REPORT_DIR", "AUTO_REPORT_DIR", "USER_REPORT_DIR"):
+        monkeypatch.setattr(runner, directory, tmp_path)
+    monkeypatch.setattr(runner, "load_publishers", lambda: [])
+    monkeypatch.setattr(runner, "load_keywords", lambda: {})
+    monkeypatch.setattr(runner.CFG, "SKIP_PHASE_E2", False)
+    monkeypatch.setattr(runner.CFG, "MINERU_TOKEN", "test")
+    monkeypatch.setattr(runner.CFG, "PUBLISHER_FORCE_BOT_RETRY", False)
+    monkeypatch.setattr(runner.CFG, "DAILY_COOLDOWN_WAIT_SECONDS", 900)
+    windows = []
+
+    def capture(database, window=None):
+        windows.append(window)
+        if window:
+            window.waited = 1.5
+
+    monkeypatch.setattr(runner, "phase_e2_mineru", capture)
+    result = runner.run_phases(["E2"], mode="daily")
+    assert windows[0].deadline == result.started_at.timestamp() + 900
+    assert list_runs(path)["runs"][0]["metrics"]["cooldown_wait_seconds"] == 1.5
+    runner.run_phases(["E2"])
+    monkeypatch.setattr(runner.CFG, "PUBLISHER_FORCE_BOT_RETRY", True)
+    runner.run_phases(["E2"], mode="daily")
+    monkeypatch.setattr(runner.CFG, "PUBLISHER_FORCE_BOT_RETRY", False)
+    monkeypatch.setattr(runner.CFG, "DAILY_COOLDOWN_WAIT_SECONDS", 0)
+    runner.run_phases(["E2"], mode="daily")
+    assert windows[1:] == [None, None, None]

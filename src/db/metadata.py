@@ -476,6 +476,19 @@ class MetadataMixin:
             (datetime.now().date().isoformat(), limit),
         )]
 
+    def publisher_cooldowns(self):
+        """Return active publisher release times for scheduling.
+
+        Returns
+        -------
+        dict[str, float]
+            Publisher identifiers mapped to Unix timestamps.
+        """
+        return dict(self.conn.execute(
+            "SELECT publisher, retry_at FROM publisher_rate_limits WHERE retry_at > ?",
+            (time.time(),),
+        ))
+
     def publisher_rate_limited(self, publisher):
         """Return whether a previously observed HTTP 429 is still active."""
         return self.conn.execute(

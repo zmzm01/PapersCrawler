@@ -21,6 +21,7 @@ from pipeline.access import (
     fetch_article,
     launch_options,
     pause_publisher,
+    publisher_cooldowns,
     publisher_paused,
 )
 from pipeline.base import (
@@ -661,13 +662,15 @@ def _record_deferral(db, doi, reason, counts):
     _record_download_result(db, "deferred")
 
 
-def phase_e2_mineru(db):
+def phase_e2_mineru(db, window=None):
     """Download PDF and parse full text via MinerU API.
 
     Parameters
     ----------
     db : DatabaseClient
         Database used for candidate lookup, quotas and outcomes.
+    window : DailyCooldownWindow, optional
+        Shared daily deadline for imminent publisher releases.
     """
     logger.info("--- Phase E2: MinerU PDF parsing ---")
     if CFG.SKIP_PHASE_E2 or not CFG.MINERU_TOKEN:
@@ -693,20 +696,39 @@ def phase_e2_mineru(db):
             requests_per_second=CFG.OPENALEX_REQUESTS_PER_SECOND,
             backoff_max_seconds=CFG.OPENALEX_BACKOFF_MAX_SECONDS,
         )
+
+    def needs_download(paper):
+        if paper.get("mineru_pdf_manual") or _is_valid_pdf_file(
+            _paper_directory(paper["doi"]) / "paper.pdf"
+        ):
+            return False
+        return db.check_fulltext_download(
+            paper["doi"], paper["publisher"], CFG.FULLTEXT_DOWNLOAD_DAILY_MAX,
+            CFG.FULLTEXT_DOWNLOAD_PUBLISHER_MAX,
+        ).status == "available"
+
+    def process(publisher, group, lookup, retry_window=None, release=None):
+        config = SCRAPER_MAP.get(publisher)
+        scraper_class = config[0] if config else None
+        has_parse = bool(
+            scraper_class and CFG.PUBLISHER_SKIP_IF_CROSSREF_ABSTRACT
+            and getattr(scraper_class, "skip_phase_c_if_crossref_abstract", True)
+        )
+        browser = _DownloadBrowser(publisher, scraper_class if has_parse else BasePublisherScraper)
+        routes = access_routes("E2", source_proxy(publisher))
+        try:
+            _process_group(db, parser, publisher, group, browser, routes, has_parse,
+                           counts, lookup, retry_window, release)
+        finally:
+            browser.close()
+
     try:
-        for publisher, group in groups.items():
-            config = SCRAPER_MAP.get(publisher)
-            scraper_class = config[0] if config else None
-            has_parse = bool(
-                scraper_class and CFG.PUBLISHER_SKIP_IF_CROSSREF_ABSTRACT
-                and getattr(scraper_class, "skip_phase_c_if_crossref_abstract", True)
-            )
-            browser = _DownloadBrowser(publisher, scraper_class if has_parse else BasePublisherScraper)
-            routes = access_routes("E2", source_proxy(publisher))
-            try:
-                _process_group(db, parser, publisher, group, browser, routes, has_parse, counts, openalex)
-            finally:
-                browser.close()
+        releases = publisher_cooldowns(db)
+        for publisher in sorted(groups, key=lambda key: releases.get(key, 0)):
+            process(publisher, groups[publisher], openalex, window, releases.get(publisher))
+        if window:
+            for publisher, group in window.retries(db, needs_download):
+                process(publisher, group, None)
     finally:
         if openalex is not None:
             openalex.close()
@@ -719,7 +741,8 @@ def phase_e2_mineru(db):
     )
 
 
-def _process_group(db, parser, publisher, group, browser, routes, has_parse, counts, openalex=None):
+def _process_group(db, parser, publisher, group, browser, routes, has_parse, counts,
+                   openalex=None, window=None, release=None):
     """Process papers sequentially, pacing publisher access between papers."""
     next_access_at = 0.0
     for paper in group:
@@ -751,6 +774,8 @@ def _process_group(db, parser, publisher, group, browser, routes, has_parse, cou
                     reason = paper.get("_defer_reason") or diagnostics.get(
                         "failure_kind", "publisher_cooldown",
                     )
+                    if window and window.postpone(publisher, paper, reason, release):
+                        continue
                     _record_deferral(db, doi, reason, counts)
                     if paper.get("_quota_reserved"):
                         db.finish_fulltext_download(

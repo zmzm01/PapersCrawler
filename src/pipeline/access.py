@@ -46,6 +46,12 @@ def launch_options(deadline):
     return {"timeout": min(CFG.PUBLISHER_NAVIGATION_TIMEOUT_SECONDS * 1000, remaining)}
 
 
+def publisher_cooldowns(db):
+    """Read scheduling hints, leaving actual access checks to publisher_paused."""
+    reader = getattr(type(db), "publisher_cooldowns", None)
+    return reader(db) if reader is not None else {}
+
+
 def publisher_paused(db, publisher):
     """Return whether a publisher's Retry-After is still active this run."""
     reader = getattr(type(db), "publisher_rate_limited", None)

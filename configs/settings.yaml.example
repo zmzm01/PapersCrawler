@@ -132,7 +132,7 @@ llm:
 fulltext_download:
   # 例如 [aip] 仅用浏览器导航请求出版社 PDF。
   browser_only_publishers: []
-  # 日跑开始前等待出版社冷却到期的上限，0 关闭。
+  # 日跑启动后的出版社恢复窗口，E2 收尾时只等待窗口内的来源，0 关闭。
   daily_cooldown_wait_seconds: 900
   daily_max: 3
   publisher_daily_max: 2
